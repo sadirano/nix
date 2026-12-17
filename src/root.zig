@@ -36,4 +36,5 @@ test {
     // A test-only file, so nothing imports it in the exe: pull it in here, or
     // its tests exist and never run.
     _ = @import("proc_test.zig");
+    _ = @import("ctxcache.zig");
 }

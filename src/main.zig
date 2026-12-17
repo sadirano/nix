@@ -118,7 +118,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (out_fw.err) |write_err| {
             if (write_err == error.BrokenPipe) break :blk 0;
         }
-        err.print("nix: {s}\n", .{@errorName(e)}) catch {};
+        if (app.reported_read_error == null or app.reported_read_error.? != e) err.print("nix: {s}\n", .{@errorName(e)}) catch {};
         break :blk 1;
     };
     out.flush() catch {};
@@ -582,7 +582,7 @@ fn cmdEditAction(app: *App, argv: [][]const u8) !u8 {
     };
     const name = call.links[0].name;
     const path = try actions.defaultPath(app.arena, app.home);
-    const body = app_zig.readFileMaybe(app, path) orelse "";
+    const body = try app_zig.readFileForUpdate(app, path);
 
     // Seed only what is missing. An existing action is opened untouched — the
     // editor is not the place to discover nix rewrote your file. hasKey, not

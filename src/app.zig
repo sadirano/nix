@@ -23,6 +23,8 @@ pub const App = struct {
     io: Io,
     out: *Io.Writer,
     err: *Io.Writer,
+    /// Suppress a duplicate generic diagnostic after a named write-back read error.
+    reported_read_error: ?anyerror = null,
     /// The environment as the OS handed it over. Read single variables with
     /// getEnv; `env()` builds the mutable map from it on first use.
     environ: std.process.Environ,
@@ -326,6 +328,19 @@ pub fn startsWithDash(s: []const u8) bool {
 /// where a missing/unreadable file just means "treat as absent".
 pub fn readFileMaybe(app: *App, path: []const u8) ?[]const u8 {
     return Io.Dir.cwd().readFileAlloc(app.io, path, app.arena, .unlimited) catch null;
+}
+
+/// A write-back may start empty only when the file is absent. Read failures
+/// are reported here so advisory callers also name the file they leave intact.
+pub fn readFileForUpdate(app: *App, path: []const u8) ![]const u8 {
+    return Io.Dir.cwd().readFileAlloc(app.io, path, app.arena, .unlimited) catch |e| switch (e) {
+        error.FileNotFound => "",
+        else => {
+            try app.err.print("nix: read {s}: {s}\n", .{ path, @errorName(e) });
+            app.reported_read_error = e;
+            return e;
+        },
+    };
 }
 
 pub fn absPath(app: *App, p: []const u8) ![]const u8 {

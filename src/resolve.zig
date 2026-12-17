@@ -531,8 +531,7 @@ fn mergeProducers(app: *App, local: segments.SegFile, central: segments.SegFile,
     return out.items;
 }
 
-/// resolveSegmented resolves `seg@alias` into a host path: base alias +
-/// per-segment fragment, with
+/// resolveSegmented resolves `seg@alias` into a host path with per-segment fragments,
 /// local→central→global context precedence and auto-define on miss.
 pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
     const parsed = try segments.parseSegmentedAlias(app.arena, input);
@@ -553,15 +552,13 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
         try app.err.print("nix: unknown alias \"{s}\"\n", .{parsed.alias});
         return null;
     }
-
     const gpath = try segments.globalPath(app.arena, app.home);
     const lpath = try segments.localPath(app.arena, base.?);
     const cpath = try segments.centralPath(app.arena, app.home, parsed.alias);
-    var sf_global = try segments.loadSegmentsFile(app.arena, app.io, gpath);
-    var sf_local = try segments.loadSegmentsFile(app.arena, app.io, lpath);
-    var sf_central = try segments.loadSegmentsFile(app.arena, app.io, cpath);
-    // Producers merge by name across the same three files, nearest first, so a
-    // project may shadow a central lookup without editing it.
+    var sf_global = try segments.parseInto(app.arena, try app_zig.readFileForUpdate(app, gpath), gpath);
+    var sf_local = try segments.parseInto(app.arena, try app_zig.readFileForUpdate(app, lpath), lpath);
+    var sf_central = try segments.parseInto(app.arena, try app_zig.readFileForUpdate(app, cpath), cpath);
+    // Producers merge nearest-first by name; a project may shadow a central lookup.
     var producers = try mergeProducers(app, sf_local, sf_central, sf_global);
 
     const trimmed = std.mem.trimEnd(u8, base.?, "/");
@@ -569,8 +566,7 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
     var target: std.ArrayList(u8) = .empty;
     try target.appendSlice(app.arena, alias_root);
     var target_root = std.mem.endsWith(u8, alias_root, "/");
-    // Host-separator form of the alias root: the cwd a context source runs in,
-    // and the root its `.nix/scripts` lookup starts from.
+    // Context sources run and search `.nix/scripts` from the host-separator alias root.
     const run_dir = try store.fromSlash(app.arena, alias_root);
 
     var i = parsed.segs.len;
@@ -579,14 +575,13 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
         const ps = parsed.segs[i];
         var cd = lookupCtx(sf_local, sf_central, sf_global, ps.name, store.isSelfAlias(parsed.alias));
         if (cd == null) {
-            // Defining it writes config, so it takes someone to ask; an agent's
-            // shell must not leave definitions nobody authored.
+            // Writing a segment definition requires a console to ask the user.
             if (!app_zig.canAsk(app)) {
                 try app.err.print("nix: segment \"{s}\" is not defined in segments.toml\n", .{ps.name});
                 return null;
             }
             autoDefineSegment(app, parsed.alias, ps) catch |e| {
-                try app.err.print("nix: define segment \"{s}\": {s}\n", .{ ps.name, @errorName(e) });
+                if (app.reported_read_error == null or app.reported_read_error.? != e) try app.err.print("nix: define segment \"{s}\": {s}\n", .{ ps.name, @errorName(e) });
                 return null;
             };
             sf_local = try segments.loadSegmentsFile(app.arena, app.io, lpath);
@@ -602,8 +597,7 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
         var fragment: []const u8 = undefined;
         if (cd.?.target.len > 0) {
             if (!try segments.checkTarget(app.err, cd.?, ps.name, cpath, i + 1 == parsed.segs.len)) return null;
-            // Check the fragment before expanding a target. A wildcard still
-            // searches after expansion, using that target as its root.
+            // Validate before target expansion; a wildcard searches the expanded target.
             fragment = (try checkedFragment(app, cd.?, producers, ps, parsed.alias, run_dir, null)) orelse return null;
             const lk: SegLookup = .{ .app = app, .cd = cd.?, .ps = ps, .param = if (cd.?.param.len > 0) cd.?.param else cd.?.segment };
             const base_path = (try segments.expandTarget(app.arena, app.err, cd.?, ps.name, cpath, i + 1 == parsed.segs.len, lk, SegLookup.get)) orelse return null;
@@ -624,8 +618,7 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
     return try store.fromSlash(app.arena, target.items);
 }
 
-/// autoDefineSegment appends a [[contexts]] entry for an unknown segment to the
-/// central per-alias file (no editor in the loop).
+/// autoDefineSegment appends an unknown segment's [[contexts]] entry to its central file.
 fn autoDefineSegment(app: *App, alias: []const u8, ps: segments.ParsedSegment) !void {
     try store.validateNameChars(ps.name);
     const template = if (ps.has_value)
@@ -633,13 +626,20 @@ fn autoDefineSegment(app: *App, alias: []const u8, ps: segments.ParsedSegment) !
     else
         try std.fmt.allocPrint(app.arena, "/{s}/", .{ps.name});
     const path = try segments.centralPath(app.arena, app.home, alias);
-
-    const prior = Io.Dir.cwd().readFileAlloc(app.io, path, app.arena, .unlimited) catch "";
+    const prior = try app_zig.readFileForUpdate(app, path);
     var buf: std.ArrayList(u8) = .empty;
     try buf.appendSlice(app.arena, prior);
     try buf.print(app.arena, "\n[[contexts]]\nsegment = \"{s}\"\nsource-template = \"{s}\"\n", .{ ps.name, template });
     try util.writeFileAtomic(app.arena, app.io, path, buf.items);
     try app.err.print("created segment \"{s}\" -> {s} in {s}\n", .{ ps.name, template, path });
+}
+
+test "P1 autoDefineSegment preserves a read-locked segments file" {
+    try @import("test_update.zig").preserves("segments/project.toml", struct {
+        fn update(app: *App) !void {
+            try autoDefineSegment(app, "project", .{ .name = "new" });
+        }
+    }.update);
 }
 
 pub fn cmdContexts(app: *App) !u8 {

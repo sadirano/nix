@@ -318,6 +318,218 @@ fn openExclusive(c: *Ctx, path: []const u8) !std.os.windows.HANDLE {
     } else unreachable;
 }
 
+fn p1Regressions(c: *Ctx, root: []const u8) !void {
+    if (comptime proc.is_windows) {
+        const home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
+        const editor = try c.arena.dupe(u8, c.env.get("EDITOR").?);
+        try p1WindowsRegressions(c, root);
+        try p1DoctorDefaultRegressions(c, root);
+        c.check(std.mem.eql(u8, home, c.env.get("NIX_HOME").?) and
+            std.mem.eql(u8, editor, c.env.get("EDITOR").?), "P1 harness restores home and editor environment values", null);
+        return;
+    }
+    _ = c.windowsOnly("P1 file locks, junctions and cmd quoting");
+}
+
+fn p1DoctorDefaultRegressions(c: *Ctx, root: []const u8) !void {
+    const old_home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
+    defer c.env.put("NIX_HOME", old_home) catch {};
+    const home = join(c, &.{ root, "p1-doctor-home" });
+    try c.env.put("NIX_HOME", home);
+    const project = join(c, &.{ root, "p1-doctor-project" });
+    try writeFile(c, join(c, &.{ project, ".nix", "actions.toml" }), "[bin]\np1missing = 'tool.exe'\n");
+    try writeFile(c, join(c, &.{ project, "tool.exe" }), "source fixture");
+    _ = try c.run(&.{ "p1doctor", project });
+    const defaults = join(c, &.{ home, "actions", "_default.toml" });
+    try writeFile(c, defaults, "[actions]\nkeep = 'echo keep'\n");
+    const handle = try openExclusive(c, defaults);
+    defer std.os.windows.CloseHandle(handle);
+    const human = try c.run(&.{"--doctor"});
+    const json = try c.run(&.{ "--doctor", "--json" });
+    const Report = struct {
+        warnings: usize,
+        sections: []const struct { name: []const u8, rows: []const struct { status: []const u8, label: []const u8, detail: []const u8 } },
+    };
+    const report = try std.json.parseFromSliceLeaky(Report, c.arena, json.out, .{ .ignore_unknown_fields = true });
+    var total_warns: usize = 0;
+    var default_warns: usize = 0;
+    var missing_warns: usize = 0;
+    for (report.sections) |sec| for (sec.rows) |row| {
+        if (!std.mem.eql(u8, row.status, "warn")) continue;
+        total_warns += 1;
+        if (!std.mem.startsWith(u8, sec.name, "Bin exports")) continue;
+        if (std.mem.eql(u8, row.label, defaults)) default_warns += 1;
+        if (std.mem.eql(u8, row.label, "p1missing.exe") and std.mem.indexOf(u8, row.detail, "not installed") != null) missing_warns += 1;
+    };
+    c.check(default_warns == 1 and missing_warns == 1 and report.warnings == total_warns and
+        total_warns >= 2 and std.mem.indexOf(u8, json.err, defaults) == null, "P1 doctor retains project export warnings with unreadable defaults (JSON)", json);
+    const default_row = try std.fmt.allocPrint(c.arena, "[warn] {s}", .{defaults});
+    const summary = try std.fmt.allocPrint(c.arena, "{d} warning(s).", .{report.warnings});
+    c.check(std.mem.count(u8, human.out, default_row) == 1 and
+        std.mem.indexOf(u8, human.out, "[warn] p1missing.exe") != null and
+        std.mem.count(u8, human.out, "[warn]") == report.warnings and
+        std.mem.indexOf(u8, human.out, summary) != null and std.mem.indexOf(u8, human.err, defaults) == null, "P1 doctor retains project export warnings with unreadable defaults (human)", human);
+}
+
+fn p1WindowsRegressions(c: *Ctx, root: []const u8) !void {
+    const home = join(c, &.{ root, "p1-home" });
+    // Replacing a map value frees its storage; deferred restores need owned copies.
+    const old_home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
+    defer c.env.put("NIX_HOME", old_home) catch {};
+    try c.env.put("NIX_HOME", home);
+    const source = join(c, &.{ home, "source" });
+    try util.mkdirAll(c.io, source);
+    _ = try c.run(&.{ "p1", source });
+    _ = try c.run(&.{ "p1parent", home });
+    const clip = c.env.get("NIX_CLIPBOARD_FILE").?;
+    try writeFile(c, join(c, &.{ source, "keep.txt" }), "keep");
+    try writeFile(c, clip, try std.mem.concat(c.arena, u8, &.{ @import("clipboard.zig").sink_files, source }));
+    var r = try c.run(&.{ "p1parent", "--paste" });
+    c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "destination is inside source") != null and
+        !proc.pathExists(c.io, join(c, &.{ home, "source-1" })), "P1 paste refuses an equal canonical destination before uniquifying", r);
+    r = try c.run(&.{ "p1", "--paste" });
+    c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "destination is inside source") != null and
+        !proc.pathExists(c.io, join(c, &.{ source, "source" })), "P1 paste refuses a descendant before copying", r);
+    r = try c.run(&.{ "p1", "--paste", "new/nested" });
+    c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "destination is inside source") != null and
+        !proc.pathExists(c.io, join(c, &.{ source, "new" })), "P1 paste refuses a missing descendant before creating parents", r);
+
+    const via = join(c, &.{ home, "via" });
+    const mk_via = try c.runCommand(&.{ "cmd", "/c", "mklink", "/J", via, source }, null);
+    c.check(mk_via.code == 0, "P1 destination junction fixture is created", mk_via);
+    defer Io.Dir.cwd().deleteDir(c.io, via) catch {};
+    _ = try c.run(&.{ "p1via", via });
+    r = try c.run(&.{ "p1via", "--paste", "copy" });
+    c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "destination is inside source") != null and
+        !proc.pathExists(c.io, join(c, &.{ source, "copy" })), "P1 paste canonicalizes a junction destination", r);
+
+    // A locked existing segment must not be replaced with only the new context.
+    const segment_path = join(c, &.{ home, "segments", "p1.toml" });
+    const segment_body = "[[contexts]]\nsegment = 'keep'\nsource-template = '/keep/'\n";
+    try writeFile(c, segment_path, segment_body);
+    {
+        const wide = try std.unicode.utf8ToUtf16LeAllocZ(c.arena, segment_path);
+        const handle = CreateFileW(wide.ptr, 0x40000000, 6, null, 3, 0x80, null);
+        if (handle == std.os.windows.INVALID_HANDLE_VALUE) return error.LockFixtureFailed;
+        defer std.os.windows.CloseHandle(handle);
+        r = try c.run(&.{ "unknown@p1", "--resolve" });
+    }
+    c.check(r.code == 1 and std.mem.eql(u8, readFileOr(c, segment_path, ""), segment_body) and
+        std.mem.count(u8, r.err, segment_path) == 1 and std.mem.count(u8, r.err, "\n") == 1, "P1 read-locked segments report the filename once and stay intact", r);
+
+    const outside = join(c, &.{ home, "outside" });
+    try writeFile(c, join(c, &.{ outside, "outside.txt" }), "outside");
+    {
+        const collision_source = join(c, &.{ home, "collision-source" });
+        const guard = join(c, &.{ collision_source, "000-stop.txt" });
+        try writeFile(c, guard, "unchanged");
+        _ = try c.run(&.{ "p1collision", collision_source });
+        const escape = join(c, &.{ collision_source, "escape" });
+        const made = try c.runCommand(&.{ "cmd", "/c", "mklink", "/J", escape, outside }, null);
+        c.check(made.code == 0, "P1 collision escape junction fixture is created", made);
+        defer Io.Dir.cwd().deleteDir(c.io, escape) catch {};
+        try writeFile(c, clip, try std.mem.concat(c.arena, u8, &.{ @import("clipboard.zig").sink_files, collision_source }));
+        {
+            // A locked first entry bounds copying if the containment check regresses.
+            const handle = try openExclusive(c, guard);
+            defer std.os.windows.CloseHandle(handle);
+            r = try c.run(&.{ "p1collision", "--paste", "escape" });
+        }
+        c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "destination is inside source") != null and
+            !proc.pathExists(c.io, join(c, &.{ collision_source, "escape-1" })) and
+            !proc.pathExists(c.io, join(c, &.{ outside, "000-stop.txt" })) and
+            std.mem.eql(u8, readFileOr(c, guard, ""), "unchanged"), "P1 collision-renamed paste refuses a destination inside source before copying", r);
+    }
+    const link = join(c, &.{ source, "junction" });
+    const mk = try c.runCommand(&.{ "cmd", "/c", "mklink", "/J", link, outside }, null);
+    c.check(mk.code == 0, "P1 junction fixture is created", mk);
+    defer Io.Dir.cwd().deleteDir(c.io, link) catch {};
+    const target = join(c, &.{ home, "target" });
+    try util.mkdirAll(c.io, target);
+    _ = try c.run(&.{ "p1target", target });
+    try writeFile(c, clip, try std.mem.concat(c.arena, u8, &.{ @import("clipboard.zig").sink_files, source }));
+    r = try c.run(&.{ "p1target", "--paste" });
+    c.check(r.code == 0 and std.mem.eql(u8, readFileOr(c, join(c, &.{ target, "source", "keep.txt" }), ""), "keep") and
+        !proc.pathExists(c.io, join(c, &.{ target, "source", "junction" })) and
+        std.mem.count(u8, r.err, "skipped link") == 1, "P1 paste skips junctions and copies ordinary files", r);
+
+    const actions_path = join(c, &.{ home, "actions", "_default.toml" });
+    const action_body = "[actions]\nkeep = 'echo keep'\n";
+    try writeFile(c, actions_path, action_body);
+    const noop = join(c, &.{ home, "noop.cmd" });
+    try writeFile(c, noop, "@exit /b 0\r\n");
+    const old_editor = try c.arena.dupe(u8, c.env.get("EDITOR").?);
+    defer c.env.put("EDITOR", old_editor) catch {};
+    try c.env.put("EDITOR", noop);
+    {
+        const wide = try std.unicode.utf8ToUtf16LeAllocZ(c.arena, actions_path);
+        // Deny reads while allowing replacement, so a swallowed read error can destroy the file.
+        const handle = CreateFileW(wide.ptr, 0x40000000, 6, null, 3, 0x80, null);
+        if (handle == std.os.windows.INVALID_HANDLE_VALUE) return error.LockFixtureFailed;
+        defer std.os.windows.CloseHandle(handle);
+        const editor_exe = join(c, &.{ home, "e.exe" });
+        try Io.Dir.cwd().copyFile(c.exe, Io.Dir.cwd(), editor_exe, c.io, .{});
+        r = try c.runCommand(&.{ editor_exe, ":new" }, null);
+    }
+    c.check(r.code == 1 and std.mem.indexOf(u8, r.err, actions_path) != null and
+        std.mem.eql(u8, readFileOr(c, actions_path, ""), action_body), "P1 read-locked actions survive stub write-back", r);
+
+    {
+        // sync-bin only touches this scratch home's bin and manifest; it never edits PATH.
+        const installed = join(c, &.{ home, "bin", "p1saved.exe" });
+        const canonical = join(c, &.{ home, "bin", "nix.exe" });
+        try util.mkdirAll(c.io, std.fs.path.dirname(canonical).?);
+        try Io.Dir.cwd().copyFile(c.exe, Io.Dir.cwd(), canonical, c.io, .{});
+        const exported = "[actions]\nkeep = 'echo keep'\n[bin]\np1saved = ':keep'\n";
+        try writeFile(c, actions_path, exported);
+        r = try c.run(&.{"--sync-bin"});
+        c.check(r.code == 0 and proc.pathExists(c.io, installed), "P1 locked-default sync fixture installs an export", r);
+        const manifest = join(c, &.{ home, "exports.toml" });
+        const before_manifest = try Io.Dir.cwd().readFileAlloc(c.io, manifest, c.arena, .unlimited);
+        const before_export = try Io.Dir.cwd().readFileAlloc(c.io, installed, c.arena, .unlimited);
+        {
+            const handle = try openExclusive(c, actions_path);
+            defer std.os.windows.CloseHandle(handle);
+            r = try c.run(&.{"--sync-bin"});
+        }
+        c.check(r.code == 1 and std.mem.count(u8, r.err, actions_path) == 1 and std.mem.count(u8, r.err, "\n") == 1 and
+            std.mem.eql(u8, before_export, readFileOr(c, installed, "")) and
+            std.mem.eql(u8, before_manifest, readFileOr(c, manifest, "")), "P1 locked default actions abort sync-bin without changing exports or manifest", r);
+        try writeFile(c, actions_path, action_body);
+    }
+
+    const trusted = join(c, &.{ home, "trusted.toml" });
+    const trusted_body = "[trusted]\nkeep = 'p1|:keep'\n";
+    try writeFile(c, trusted, trusted_body);
+    const project = join(c, &.{ root, "p1-project" });
+    try writeFile(c, join(c, &.{ project, ".nix", "actions.toml" }), "[actions]\nnew = 'echo approved'\n");
+    _ = try c.run(&.{ "p1trust", project });
+    {
+        const wide = try std.unicode.utf8ToUtf16LeAllocZ(c.arena, trusted);
+        const handle = CreateFileW(wide.ptr, 0x40000000, 6, null, 3, 0x80, null);
+        if (handle == std.os.windows.INVALID_HANDLE_VALUE) return error.LockFixtureFailed;
+        defer std.os.windows.CloseHandle(handle);
+        r = try c.trust(&.{"p1trust"});
+    }
+    c.check(r.code == 1 and std.mem.indexOf(u8, r.err, trusted) != null and
+        std.mem.eql(u8, readFileOr(c, trusted, ""), trusted_body), "P1 read-locked trusted ledger survives approval write-back", r);
+
+    const script = join(c, &.{ home, "tool space.cmd" });
+    try writeFile(c, script, "@echo off\r\necho first=[%~1]\r\necho second=[%~2]\r\n");
+    try writeFile(c, actions_path, try std.fmt.allocPrint(c.arena, "[actions]\nquoted = '\"{s}\" \"two words\" \"last arg\"'\nplain = 'echo plain'\ninner = 'echo \"inner quotes\"'\n", .{script}));
+    r = try c.run(&.{ "p1", "--run", ":quoted" });
+    c.check(r.code == 0 and hasLine(r.out, "first=[two words]") and hasLine(r.out, "second=[last arg]"), "P1 quoted executable action preserves both arguments", r);
+    r = try c.run(&.{ "p1", "--run", ":plain" });
+    c.check(r.code == 0 and hasLine(r.out, "plain"), "P1 unquoted action stays unchanged", r);
+    r = try c.run(&.{ "p1", "--run", ":inner" });
+    c.check(r.code == 0 and hasLine(r.out, "\"inner quotes\""), "P1 action with inner quotes stays unchanged", r);
+    try writeFile(c, join(c, &.{ home, "jobs", "p1", "fix.cmd" }), "@echo off\r\necho first=[%~1]\r\necho second=[%~2]\r\n");
+    r = try c.runAnswering(&.{ "p1", "--run", ":fix", "two words", "last arg" }, "y\n");
+    c.check(r.code == 0 and hasLine(r.out, "first=[two words]") and hasLine(r.out, "second=[last arg]"), "P1 cmd job preserves quoted arguments", r);
+    r = try c.run(&.{ "p1", "--run", ":fix" });
+    c.check(r.code == 0 and hasLine(r.out, "first=[]") and hasLine(r.out, "second=[]"), "P1 cmd job without args stays unchanged", r);
+}
+
 fn join(c: *Ctx, parts: []const []const u8) []const u8 {
     return std.fs.path.join(c.arena, parts) catch @panic("oom");
 }
@@ -4155,6 +4367,7 @@ pub fn main(init: std.process.Init) !void {
 
     const harness = try std.fs.path.resolve(arena, &.{ cwd_buf[0..cwd_len], args[0] });
     try sw3Regressions(&c, home, harness);
+    try p1Regressions(&c, root);
     std.debug.print("\ne2e: {d} checks, {d} failure(s), {d} skipped, {d} Windows-only\n", .{ c.checks, c.fails, c.skips, c.platform_skips });
     if (c.fails > 0) {
         std.debug.print("scratch kept for inspection: {s}\n", .{root});

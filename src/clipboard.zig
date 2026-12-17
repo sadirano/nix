@@ -17,6 +17,9 @@ const is_windows = builtin.os.tag == .windows;
 /// PATH.
 pub const sink_env = "NIX_CLIPBOARD_FILE";
 
+/// File-drop fixture marker; ordinary sink contents remain text.
+pub const sink_files = "NIX-CLIPBOARD-FILES\n";
+
 fn sink(io: Io, env: *std.process.Environ.Map, data: []const u8) !bool {
     const path = env.get(sink_env) orelse return false;
     if (path.len == 0) return true;
@@ -37,6 +40,7 @@ pub fn writeText(arena: std.mem.Allocator, io: Io, env: *std.process.Environ.Map
 pub fn writeFiles(arena: std.mem.Allocator, io: Io, env: *std.process.Environ.Map, paths: []const []const u8) !void {
     if (env.get(sink_env) != null) {
         var buf: std.ArrayList(u8) = .empty;
+        try buf.appendSlice(arena, sink_files);
         for (paths, 0..) |p, i| {
             if (i > 0) try buf.append(arena, '\n');
             try buf.appendSlice(arena, p);
@@ -102,7 +106,21 @@ fn openClipboardRetry(open: OpenClipboardFn, io: Io) bool {
 /// readFiles returns absolute paths of files/dirs copied in Explorer (CF_HDROP),
 /// or null when the clipboard holds no file drop. Windows only.
 pub fn readFiles(arena: std.mem.Allocator, io: Io, env: *std.process.Environ.Map) !?[][]const u8 {
-    if (env.get(sink_env) != null) return null;
+    if (env.get(sink_env)) |path| {
+        if (path.len == 0) return null;
+        const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |e| switch (e) {
+            error.FileNotFound => return null,
+            else => return e,
+        };
+        if (!std.mem.startsWith(u8, data, sink_files)) return null;
+        var files: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.splitScalar(u8, data[sink_files.len..], '\n');
+        while (lines.next()) |line| {
+            const name = std.mem.trimEnd(u8, line, "\r");
+            if (name.len > 0) try files.append(arena, name);
+        }
+        return files.items;
+    }
     if (!is_windows) return null;
     const user32 = LoadLibraryA("user32.dll") orelse return null;
     const shell32 = LoadLibraryA("shell32.dll") orelse return null;
@@ -198,11 +216,11 @@ test "empty clipboard sink consumes writes without IO" {
     try writeFiles(arena.allocator(), undefined, &env, &.{"isolated.txt"});
 }
 
-test "clipboard fixture suppresses file and image reads" {
+test "clipboard text fixture suppresses file and image reads" {
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
     try env.put(sink_env, "fixture.txt");
-    try std.testing.expect(try readFiles(std.testing.allocator, undefined, &env) == null);
+    try std.testing.expect(try readFiles(std.testing.allocator, std.testing.io, &env) == null);
     try std.testing.expect(try readImage(std.testing.allocator, undefined, &env) == null);
 
     try env.put(sink_env, "");

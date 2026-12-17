@@ -126,7 +126,7 @@ pub fn record(app: *App, entry: Entry) void {
 fn recordInner(app: *App, entry: Entry) !void {
     const sidecar = try path(app);
     var list: std.ArrayList(Entry) = .empty;
-    for (read(app.arena, app_zig.readFileMaybe(app, sidecar) orelse "")) |old| {
+    for (read(app.arena, try app_zig.readFileForUpdate(app, sidecar))) |old| {
         if (!std.mem.eql(u8, old.token, entry.token)) try list.append(app.arena, old);
     }
     var saved = entry;
@@ -141,9 +141,25 @@ fn recordInner(app: *App, entry: Entry) !void {
     }
     try list.append(app.arena, saved);
     const ledger_path = try context.trustPath(app.arena, app.home);
-    const ledger = try actions.parseTable(app.arena, app_zig.readFileMaybe(app, ledger_path) orelse "", "trusted");
+    const ledger = try actions.parseTable(app.arena, try app_zig.readFileForUpdate(app, ledger_path), "trusted");
     const json = try std.json.Stringify.valueAlloc(app.arena, Sidecar{ .entries = try keep(app.arena, list.items, ledger) }, .{});
     try util.writeFileAtomic(app.arena, app.io, sidecar, json);
+}
+
+test "P1 trust review preserves a read-locked sidecar" {
+    try @import("test_update.zig").preserves("trust-review.json", struct {
+        fn update(app: *App) !void {
+            try recordInner(app, .{ .token = "new", .label = "project|:build", .command = "echo new", .files = &.{} });
+        }
+    }.update);
+}
+
+test "P1 trust review refuses a read-locked ledger before pruning" {
+    try @import("test_update.zig").preserves("trusted.toml", struct {
+        fn update(app: *App) !void {
+            try recordInner(app, .{ .token = "new", .label = "project|:build", .command = "echo new", .files = &.{} });
+        }
+    }.update);
 }
 
 /// sameLabel compares two `alias|action` trust labels: the alias part folds

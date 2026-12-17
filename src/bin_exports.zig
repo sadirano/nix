@@ -317,6 +317,10 @@ fn addDecls(
 /// collision-checked install plan. Read-only — shared by --sync-bin (which acts
 /// on it) and --doctor (which only reports).
 pub fn buildPlan(app: *App) !Plan {
+    return buildPlanInner(app, null);
+}
+
+fn buildPlanInner(app: *App, findings: ?*std.ArrayList(Finding)) !Plan {
     const cfg = app_zig.loadConfig(app) catch config.Config{};
     const aliases = try store.loadAliases(app.arena, try store.readAliasesFile(app.arena, app.io, app.home));
     var out: std.ArrayList(Export) = .empty;
@@ -349,7 +353,15 @@ pub fn buildPlan(app: *App) !Plan {
     // Machine-wide exports (~/.nix/actions/_default.toml). They have no alias
     // directory, so only the `:action` form is meaningful - a relative path
     // would have nothing to resolve against.
-    const def = declaredAt(app.arena, app.io, try actions.defaultPath(app.arena, app.home)) catch &.{};
+    const def_path = try actions.defaultPath(app.arena, app.home);
+    const def = if (findings) |report|
+        declaredAt(app.arena, app.io, def_path) catch |e| blk: {
+            try report.append(app.arena, .{ .status = .warn, .label = def_path, .detail = try std.fmt.allocPrint(app.arena, "cannot read: {s} - default exports were not checked", .{@errorName(e)}) });
+            try unreach.append(app.arena, actions.default_owner);
+            break :blk &.{};
+        }
+    else
+        try actions.parseTable(app.arena, try app_zig.readFileForUpdate(app, def_path), "bin");
     var def_decls: std.ArrayList(Decl) = .empty;
     for (def) |d| try def_decls.append(app.arena, .{ .name = d.name, .value = d.command, .alias = actions.default_owner, .dir = "", .from_project = false });
     try addDecls(app, cfg, def_decls.items, &out, &problems);
@@ -770,12 +782,12 @@ pub const Finding = struct { status: enum { ok, warn, note }, label: []const u8,
 /// ~/.nix/bin that nothing declares. Read-only.
 pub fn doctorFindings(app: *App) ![]const Finding {
     var out: std.ArrayList(Finding) = .empty;
-    const plan = try buildPlan(app);
+    const plan = try buildPlanInner(app, &out);
     const cfg = app_zig.loadConfig(app) catch config.Config{};
     const manifest = try loadManifest(app.arena, app.io, app.home);
     const bin = try std.fs.path.join(app.arena, &.{ app.home, "bin" });
 
-    if (plan.exports.len == 0 and plan.problems.len == 0 and manifest.len == 0) {
+    if (out.items.len == 0 and plan.exports.len == 0 and plan.problems.len == 0 and manifest.len == 0) {
         try out.append(app.arena, .{ .status = .note, .label = "exports", .detail = "none - declare [bin] in a project's .nix/actions.toml, then `nix --sync-bin`" });
         return out.items;
     }
@@ -830,6 +842,8 @@ pub fn doctorFindings(app: *App) ![]const Finding {
     for (manifest) |m| {
         if (planFile(plan, m.file) != null) continue;
         if (ownerUnreachable(plan, m.alias)) {
+            // The defaults warning already covers all exports whose declarations are unknown.
+            if (store.eqlFoldAscii(m.alias, actions.default_owner)) continue;
             try out.append(app.arena, .{ .status = .warn, .label = m.file, .detail = try std.fmt.allocPrint(app.arena, "{s}'s directory is unreachable - export kept (reconnect it, or remove the alias)", .{m.alias}) });
             continue;
         }

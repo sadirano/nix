@@ -68,6 +68,64 @@ fn copyFile(app: *App, src: []const u8, dest: []const u8) !void {
     try Io.Dir.cwd().copyFile(src, Io.Dir.cwd(), dest, app.io, .{});
 }
 
+/// Resolve existing ancestors too: a new destination can be under a junction.
+fn canonicalDestination(app: *App, path: []const u8) anyerror![]const u8 {
+    return Io.Dir.cwd().realPathFileAlloc(app.io, path, app.arena) catch |e| switch (e) {
+        error.FileNotFound => {
+            const parent = std.fs.path.dirname(path) orelse return e;
+            if (parent.len == path.len) return e;
+            return std.fs.path.join(app.arena, &.{ try canonicalDestination(app, parent), std.fs.path.basename(path) });
+        },
+        else => return e,
+    };
+}
+
+extern "kernel32" fn CompareStringOrdinal([*]const u16, i32, [*]const u16, i32, i32) callconv(.winapi) i32;
+
+fn containedPath(app: *App, source: []const u8, destination: []const u8) !bool {
+    const src = std.mem.trimEnd(u8, source, if (proc.is_windows) "/\\" else "/");
+    const dest = std.mem.trimEnd(u8, destination, if (proc.is_windows) "/\\" else "/");
+    if (comptime proc.is_windows) {
+        const s = try std.unicode.wtf8ToWtf16LeAllocZ(app.arena, src);
+        const d = try std.unicode.wtf8ToWtf16LeAllocZ(app.arena, dest);
+        if (d.len < s.len) return false;
+        const compared = CompareStringOrdinal(s.ptr, @intCast(s.len), d.ptr, @intCast(s.len), 1);
+        if (compared == 0) return error.PathComparisonFailed;
+        return compared == 2 and (d.len == s.len or d[s.len] == '\\' or d[s.len] == '/');
+    }
+    return std.mem.startsWith(u8, dest, src) and (dest.len == src.len or dest[src.len] == '/');
+}
+
+fn safeDirectoryDestination(app: *App, src: []const u8, dest: []const u8) !bool {
+    const canonical_src = Io.Dir.cwd().realPathFileAlloc(app.io, src, app.arena) catch |e| {
+        try app.err.print("nix: copy {s}: {s}\n", .{ src, @errorName(e) });
+        return false;
+    };
+    const canonical_dest = canonicalDestination(app, dest) catch |e| {
+        try app.err.print("nix: copy {s}: {s}\n", .{ dest, @errorName(e) });
+        return false;
+    };
+    if (try containedPath(app, canonical_src, canonical_dest)) {
+        try app.err.print("nix: cannot paste {s}: destination is inside source ({s})\n", .{ src, dest });
+        return false;
+    }
+    return true;
+}
+
+test "P1 containment checks boundaries and Windows Unicode case" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var buffer: [64]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buffer);
+    var app: App = .{ .arena = arena.allocator(), .io = std.testing.io, .out = &writer, .err = &writer, .environ = .empty, .home = ".", .argv0 = "nix", .json = false, .no_prompt = true };
+    try std.testing.expect(try containedPath(&app, "tree", "tree"));
+    try std.testing.expect(try containedPath(&app, "tree", "tree/child"));
+    try std.testing.expect(!try containedPath(&app, "tree", "tree-sibling/child"));
+    try std.testing.expect(!try containedPath(&app, "tree/child", "tree"));
+    try std.testing.expectEqual(proc.is_windows, try containedPath(&app, "TREE", "tree/child"));
+    try std.testing.expectEqual(proc.is_windows, try containedPath(&app, "TR\xc3\x89E", "tr\xc3\xa9e/child"));
+}
+
 fn copyTree(app: *App, src: []const u8, dest: []const u8) !void {
     try store.mkdirAll(app.io, dest);
     var dir = try Io.Dir.cwd().openDir(app.io, src, .{ .iterate = true });
@@ -76,6 +134,10 @@ fn copyTree(app: *App, src: []const u8, dest: []const u8) !void {
     while (try it.next(app.io)) |ent| {
         const s = try std.fs.path.join(app.arena, &.{ src, ent.name });
         const d = try std.fs.path.join(app.arena, &.{ dest, ent.name });
+        if (ent.kind == .sym_link) {
+            try app.err.print("nix: skipped link {s}\n", .{s});
+            continue;
+        }
         if (ent.kind == .directory) {
             try copyTree(app, s, d);
         } else {
@@ -134,6 +196,13 @@ fn pasteFiles(app: *App, alias: []const u8, target: []const u8, files: [][]const
         try app.err.print("nix: --paste <name> needs a single copied file; the clipboard holds {d}\n", .{files.len});
         return 1;
     }
+    // Preflight the whole drop before creating any destination or copying bytes.
+    for (files) |src| {
+        if (std.fs.path.basename(src).len == 0 or !isDir(app, src)) continue;
+        const requested = try std.fs.path.join(app.arena, &.{ target, if (name.len > 0) name else std.fs.path.basename(src) });
+        if (!try safeDirectoryDestination(app, src, requested)) return 1;
+        if (!try safeDirectoryDestination(app, src, try uniquePath(app, requested))) return 1;
+    }
     var outs: std.ArrayList([]const u8) = .empty;
     for (files) |src| {
         var base = std.fs.path.basename(src);
@@ -146,6 +215,8 @@ fn pasteFiles(app: *App, alias: []const u8, target: []const u8, files: [][]const
             base = if (dir) name else try pasteFilename(app, name, std.fs.path.extension(src));
         }
         const dest = try uniquePath(app, try std.fs.path.join(app.arena, &.{ target, base }));
+        // Earlier files in the drop may change which collision suffix is free.
+        if (dir and !try safeDirectoryDestination(app, src, dest)) return 1;
         try store.mkdirAll(app.io, std.fs.path.dirname(dest).?);
         if (dir) {
             copyTree(app, src, dest) catch |e| {

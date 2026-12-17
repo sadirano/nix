@@ -149,6 +149,35 @@ pub fn runDetachedEnv(io: Io, argv: []const []const u8, cwd: ?[]const u8, no_win
     _ = &child;
 }
 
+const CmdMode = enum { keep, close };
+
+/// /s consumes the synthetic outer pair and preserves the command's quotes.
+fn cmdParams(arena: std.mem.Allocator, mode: CmdMode, command: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}/s /{s} \"{s}\"", .{ if (mode == .close) "/d " else "", if (mode == .keep) "k" else "c", command });
+}
+
+fn cmdLine(arena: std.mem.Allocator, comspec: []const u8, mode: CmdMode, command: []const u8) ![]const u8 {
+    const params = try cmdParams(arena, mode, command);
+    defer arena.free(params);
+    return std.fmt.allocPrint(arena, "\"{s}\" {s}", .{ comspec, params });
+}
+
+test "P1 cmd lines protect command quotes in close and keep modes" {
+    const a = std.testing.allocator;
+    for ([_]CmdMode{ .keep, .close }) |mode| {
+        for ([_][]const u8{ "echo plain", "echo \"inner quotes\"", "\"tool space.cmd\" \"two words\"", "\"job.cmd\"" }) |command| {
+            const params = try cmdParams(a, mode, command);
+            defer a.free(params);
+            const start: usize = if (mode == .close) 10 else 7;
+            try std.testing.expect(std.mem.startsWith(u8, params, if (mode == .close) "/d /s /c \"" else "/s /k \""));
+            try std.testing.expectEqualStrings(command, params[start .. params.len - 1]);
+            const line = try cmdLine(a, "cmd.exe", mode, command);
+            defer a.free(line);
+            try std.testing.expectEqualStrings(params, line[10..]);
+        }
+    }
+}
+
 /// spawnNewConsole starts `command` in a shell of its own, in a NEW console
 /// window, and returns without waiting - the palette's multi-pick path, where
 /// each selected action needs a terminal it does not have to share.
@@ -158,8 +187,8 @@ pub fn runDetachedEnv(io: Io, argv: []const []const u8, cwd: ?[]const u8, no_win
 /// made directly. Building the command line by hand is not incidental either:
 /// `cmd /k <command>` must reach cmd VERBATIM, and the MSVC-style escaping std
 /// applies to argv (a `"` becomes `\"`) is not what cmd's parser reads, so a
-/// command containing quotes would arrive mangled. Everything after `/k` is
-/// copied untouched, and cmd sees exactly what the user typed into actions.toml.
+/// command containing quotes would arrive mangled. `/s` removes one synthetic
+/// outer quote pair so cmd sees the command's own quotes unchanged.
 /// `/k` rather than `/c`: the window must survive the command so its output
 /// can still be read.
 ///
@@ -179,7 +208,7 @@ pub fn spawnNewConsole(
     // partial application name is resolved against the current directory only,
     // never the search path, so a machine without an absolute COMSPEC would get
     // "file not found". Quoting the first token keeps a spaced path unambiguous.
-    const line = try std.fmt.allocPrint(arena, "\"{s}\" /k {s}", .{ comspec, command });
+    const line = try cmdLine(arena, comspec, .keep, command);
     const line_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, line);
     const cwd_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, cwd);
     // The child gets the alias run environment (NIX_ALIAS, the scripts dirs on
@@ -234,7 +263,7 @@ fn inheritableStdHandle(which: u32) ?*anyopaque {
 /// Routing the command through std's argv escaping would rewrite every `"` as
 /// `\"`, and cmd does not unescape that - it prints it. So an action as ordinary
 /// as `git commit -m "wip"` arrived at cmd as `-m \"wip\"`. Here the command
-/// line is assembled exactly as `cmd /c <command>` and cmd parses the string the
+/// line uses `cmd /d /s /c "<command>"` and cmd parses the string the
 /// user actually wrote. POSIX has no such problem: exec takes the argv as given.
 ///
 /// `/d` skips the AutoRun registry command. AutoRun sets up an interactive
@@ -250,7 +279,7 @@ pub fn runShellInherit(
     if (!is_windows) return runInheritEnv(io, &.{ "/bin/sh", "-c", command }, cwd, env);
     const w = std.os.windows;
     const comspec = if (env) |m| m.get("COMSPEC") orelse "cmd.exe" else "cmd.exe";
-    const line = try std.fmt.allocPrint(arena, "\"{s}\" /d /c {s}", .{ comspec, command });
+    const line = try cmdLine(arena, comspec, .close, command);
     const line_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, line);
     const cwd_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, cwd);
     const block: ?std.process.Environ.WindowsBlock = if (env) |m| try m.createWindowsBlock(arena, .{}) else null;
@@ -354,7 +383,7 @@ pub fn spawnElevated(arena: std.mem.Allocator, command: []const u8, cwd: []const
     const exec: ShellExecuteExWFn = @ptrCast(@alignCast(GetProcAddress(shell32, "ShellExecuteExW") orelse
         return error.ElevationUnsupported));
 
-    const params = try std.fmt.allocPrint(arena, "/k {s}", .{command});
+    const params = try cmdParams(arena, .keep, command);
     var info: SHELLEXECUTEINFOW = std.mem.zeroes(SHELLEXECUTEINFOW);
     info.cbSize = @sizeOf(SHELLEXECUTEINFOW);
     // NOASYNC: nix usually exits within milliseconds of this call, and without

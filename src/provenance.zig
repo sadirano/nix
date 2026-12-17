@@ -321,7 +321,7 @@ pub fn gateScript(app: *App, alias: []const u8, dir: []const u8, script: []const
 /// keeping them would preserve exactly the stale approvals this closes.
 pub fn recordTrust(app: *App, record: []const u8, label: []const u8) !void {
     const path = try context.trustPath(app.arena, app.home);
-    const prior = app_zig.readFileMaybe(app, path) orelse "";
+    const prior = try app_zig.readFileForUpdate(app, path);
     const legacy = try legacyLabelFor(app.arena, label);
 
     var buf: std.ArrayList(u8) = .empty;
@@ -718,6 +718,14 @@ pub fn loadContextsFor(app: *App, alias: []const u8, dir: []const u8) !segments.
 }
 
 // ---- tests -------------------------------------------------------------------
+
+test "P1 recordTrust preserves a read-locked ledger" {
+    try @import("test_update.zig").preserves("trusted.toml", struct {
+        fn update(app: *App) !void {
+            try recordTrust(app, "new", "project|:build");
+        }
+    }.update);
+}
 
 test "SW3 trust supersedes alias case variants" {
     var tmp = std.testing.tmpDir(.{});

@@ -70,9 +70,9 @@ fn blockIndex(section: []const u8) usize {
 }
 
 /// loadCache parses the `[cache.<section>]` blocks.
-fn loadCache(app: *App, default_ttl: u64) ![]CacheEntry {
+fn loadCache(app: *App, default_ttl: u64, for_update: bool) ![]CacheEntry {
     const path = try cachePath(app.arena, app.home);
-    const data = app_zig.readFileMaybe(app, path) orelse return &.{};
+    const data = if (for_update) try app_zig.readFileForUpdate(app, path) else app_zig.readFileMaybe(app, path) orelse return &.{};
     var out: std.ArrayList(CacheEntry) = .empty;
     var cur: ?usize = null;
     var lines = toml.Lines.init(data);
@@ -122,7 +122,7 @@ fn nowSecs(app: *App) u64 {
 /// them, or null on miss/expiry. ttl 0 disables reads entirely (`cache = "0"`).
 pub fn get(app: *App, key: []const u8, ttl: u64) ?[]Candidate {
     if (ttl == 0) return null;
-    const entries = loadCache(app, ttl) catch return null;
+    const entries = loadCache(app, ttl, false) catch return null;
     const now = nowSecs(app);
     var mine: std.ArrayList(CacheEntry) = .empty;
     for (entries) |e| {
@@ -163,7 +163,7 @@ fn newerFirst(_: void, a: CacheEntry, b: CacheEntry) bool {
 /// (#51 + the #19 decision). The `secret` flag is deliberately NOT written or
 /// read back, so nothing here can quietly resurrect one.
 pub fn put(app: *App, key: []const u8, cands: []const Candidate, ttl: u64) !void {
-    const entries = try loadCache(app, ttl);
+    const entries = try loadCache(app, ttl, true);
     const now = nowSecs(app);
     var keep: std.ArrayList(CacheEntry) = .empty;
     for (cands, 0..) |c, i| {
@@ -202,6 +202,14 @@ pub fn put(app: *App, key: []const u8, cands: []const Candidate, ttl: u64) !void
 }
 
 // ---- tests -------------------------------------------------------------------
+
+test "P1 cache put preserves a read-locked cache" {
+    try @import("test_update.zig").preserves("contexts-cache.toml", struct {
+        fn update(app: *App) !void {
+            try put(app, "new", &.{}, 60);
+        }
+    }.update);
+}
 
 test "reapable: judged against the entry's OWN ttl, not a fixed age" {
     const day: u64 = 86400;
