@@ -53,28 +53,17 @@ pub const App = struct {
     /// prompt. The run still exits non-zero, but there is nothing unread to
     /// hold the window for.
     declined: bool = false,
-    /// Variables a context source returned, exported to the child by
+    /// Variables a wildcard segment captured, exported to the child by
     /// aliasRunEnv. Empty for every non-segmented target.
     ctx_vars: []const segments.Var = &.{},
-    /// What env.zig contributed on the last aliasRunEnv call - kept because the
-    /// elevated path cannot inherit an environment and writes these onto its
-    /// command line instead (run.elevatedCommand).
-    env_vars: []const EnvVar = &.{},
     /// Every name aliasRunEnv put into the child environment on its last call
-    /// (PATH, NIX_ALIAS, env.toml, context variables), with whatever was under
+    /// (PATH, NIX_ALIAS, captured variables), with whatever was under
     /// each. Restored before the next injection, so one link of a chain never
     /// hands its environment to the next. One list for every kind of
     /// injection.
     injected: []const SavedVar = &.{},
-    /// Whether this process has already reported an env.toml problem (an
-    /// unapproved project layer, a refused name). A chain injects once per link,
-    /// and the same note three times reads as three separate problems.
-    env_noted: bool = false,
     /// config.toml, parsed once per process on first use (see loadConfig).
     config: ?config.Config = null,
-    /// Loaded on demand for script actions; appended events extend this copy so
-    /// a later link in the same invocation sees the preceding link's use.
-    job_log: ?[]const u8 = null,
     /// batPath's answer, resolved once per process.
     bat_path: ?[]const u8 = null,
 
@@ -193,16 +182,12 @@ pub fn forgetConfig(app: *App) void {
     app.config = null;
 }
 
-/// One variable the per-project environment set. Declared here so App can
-/// name it without depending on env.zig.
-pub const EnvVar = struct { key: []const u8, value: []const u8 };
-
 /// One variable nix overwrote, with whatever was under it. `prev` is null when
 /// the name was not set at all before nix put it there.
 ///
 /// Removing an injected name is not the same as undoing the injection: if the
-/// ambient environment already had DATABASE_URL and one run's env.toml
-/// overrides it, a plain remove leaves the NEXT run with no DATABASE_URL at
+/// ambient environment already had CLIENT and one run's wildcard capture
+/// overrides it, a plain remove leaves the NEXT run with no CLIENT at
 /// all - nix would have deleted a variable the user set, which no layer of
 /// config asked for. Restoring is the undo; removing is only the undo for a
 /// name that was not there to begin with.

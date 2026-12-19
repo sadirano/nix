@@ -12,7 +12,7 @@ const std = @import("std");
 const Io = std.Io;
 const app_zig = @import("app.zig");
 const actions = @import("actions.zig");
-const context = @import("context.zig");
+const trust = @import("trust.zig");
 const store = @import("store.zig");
 const config = @import("config.zig");
 const segments = @import("segments.zig");
@@ -21,7 +21,6 @@ const refs_zig = @import("refs.zig");
 const resolve = @import("resolve.zig");
 const run_zig = @import("run.zig");
 const compose = @import("compose.zig");
-const env_zig = @import("env.zig");
 const trust_review = @import("trust_review.zig");
 const confirm = @import("confirm.zig").confirm;
 
@@ -130,7 +129,7 @@ fn combinedRecord(app: *App, dir: []const u8, decl: ?[]const u8, name: []const u
         any = true;
     }
     if (!any) return null;
-    return try context.sha256Hex(app.arena, buf.items);
+    return try trust.sha256Hex(app.arena, buf.items);
 }
 
 /// canPrompt is the gate's own question: a real console (app.hasConsole), and
@@ -181,7 +180,7 @@ pub fn gateAction(
     const decl: ?[]const u8 = if (from_project) try actions.projectPath(app.arena, dir) else null;
     const refs = try refs_zig.referencedFiles(app, dir, declared);
     const has_cloned = decl != null or refs.len > 0;
-    const standing = context.standing(app, alias);
+    const standing = trust.standing(app, alias);
 
     var record: []const u8 = "";
     var implicit = false;
@@ -190,11 +189,11 @@ pub fn gateAction(
     // and hashing every referenced script to reach an answer already known is
     // the per-run cost the grant exists to remove.
     if (has_cloned and !elevated and !standing) {
-        implicit = context.underHome(app.home, dir);
+        implicit = trust.underHome(app.home, dir);
         if (!implicit) {
             if (try recordForCommand(app, dir, from_project, name, declared)) |rec| {
                 record = rec;
-                approved = context.isTrusted(app, record);
+                approved = trust.isTrusted(app, record);
             } else implicit = true; // nothing readable to approve; not a refusal
         }
     }
@@ -280,10 +279,10 @@ pub const ScriptApproval = union(enum) { approved, unapproved: []const u8 };
 /// Inspect current script bytes under the same policy used by gateScript.
 /// Read errors are returned so non-interactive callers can report them.
 pub fn evaluateScript(app: *App, alias: []const u8, script: []const u8) !ScriptApproval {
-    if (context.underHome(app.home, script) or context.standing(app, alias)) return .approved;
+    if (trust.underHome(app.home, script) or trust.standing(app, alias)) return .approved;
     const body = try Io.Dir.cwd().readFileAlloc(app.io, script, app.arena, .unlimited);
     const record = try scriptRecord(app.arena, body);
-    return if (context.isTrusted(app, record)) .approved else .{ .unapproved = record };
+    return if (trust.isTrusted(app, record)) .approved else .{ .unapproved = record };
 }
 
 pub fn gateScript(app: *App, alias: []const u8, dir: []const u8, script: []const u8, mode: Mode) !bool {
@@ -320,7 +319,7 @@ pub fn gateScript(app: *App, alias: []const u8, dir: []const u8, script: []const
 /// predate per-action tokens and cannot be matched by any current action, so
 /// keeping them would preserve exactly the stale approvals this closes.
 pub fn recordTrust(app: *App, record: []const u8, label: []const u8) !void {
-    const path = try context.trustPath(app.arena, app.home);
+    const path = try trust.trustPath(app.arena, app.home);
     const prior = app_zig.readFileMaybe(app, path) orelse "";
     const legacy = try legacyLabelFor(app.arena, label);
 
@@ -365,14 +364,13 @@ fn actionRecordInput(arena: std.mem.Allocator, decl: []const u8, name: []const u
 }
 
 /// The approval tokens. Prefixed so an action line and a script that happened
-/// to hold identical bytes could never approve one another, and so neither can
-/// collide with a context source's record (which hashes a pair).
+/// to hold identical bytes could never approve one another.
 pub fn actionRecord(arena: std.mem.Allocator, decl: []const u8, name: []const u8, command: []const u8) ![]const u8 {
-    return context.sha256Hex(arena, try actionRecordInput(arena, decl, name, command));
+    return trust.sha256Hex(arena, try actionRecordInput(arena, decl, name, command));
 }
 
 pub fn scriptRecord(arena: std.mem.Allocator, body: []const u8) ![]const u8 {
-    return context.sha256Hex(arena, try std.fmt.allocPrint(arena, "script:{s}", .{body}));
+    return trust.sha256Hex(arena, try std.fmt.allocPrint(arena, "script:{s}", .{body}));
 }
 
 /// scriptLabel names one script's approval by its path, because recordTrust
@@ -391,7 +389,7 @@ fn scriptLabel(arena: std.mem.Allocator, alias: []const u8, path: []const u8) ![
 /// question.
 pub fn planProject(app: *App, alias: []const u8, dir: []const u8, plan: *Plan) !void {
     const path = try actions.projectPath(app.arena, dir);
-    if (!context.underHome(app.home, path)) {
+    if (!trust.underHome(app.home, path)) {
         if (app_zig.readFileMaybe(app, path)) |body| {
             // One row per action, because the token covers that action's scripts
             // as well as the shared declaration - two actions calling different
@@ -403,7 +401,7 @@ pub fn planProject(app: *App, alias: []const u8, dir: []const u8, plan: *Plan) !
                 // that is what gets approved - and what the user reads here.
                 const command = compose.expandedCommand(app, alias, dir, a) orelse continue;
                 const record = (try recordForCommand(app, dir, true, a.name, command)) orelse continue;
-                if (context.isTrusted(app, record)) continue;
+                if (trust.isTrusted(app, record)) continue;
                 if (!named_file) {
                     try plan.line(app.arena, "  actions  {s}\n", .{path});
                     named_file = true;
@@ -445,7 +443,7 @@ pub fn planProject(app: *App, alias: []const u8, dir: []const u8, plan: *Plan) !
         }
     }
     const scripts = try std.fs.path.join(app.arena, &.{ dir, ".nix", "scripts" });
-    if (context.underHome(app.home, scripts)) return;
+    if (trust.underHome(app.home, scripts)) return;
     var d = Io.Dir.cwd().openDir(app.io, scripts, .{ .iterate = true }) catch return;
     defer d.close(app.io);
     var it = d.iterate();
@@ -454,7 +452,7 @@ pub fn planProject(app: *App, alias: []const u8, dir: []const u8, plan: *Plan) !
         const full = try std.fs.path.join(app.arena, &.{ scripts, entry.name });
         const body = app_zig.readFileMaybe(app, full) orelse continue;
         const record = try scriptRecord(app.arena, body);
-        if (context.isTrusted(app, record)) continue;
+        if (trust.isTrusted(app, record)) continue;
         try plan.line(app.arena, "  script   {s}\n", .{full});
         const label = try scriptLabel(app.arena, alias, full);
         const digests = try trust_review.digestFiles(app, dir, &.{full});
@@ -481,13 +479,13 @@ pub fn planProject(app: *App, alias: []const u8, dir: []const u8, plan: *Plan) !
 /// be describing a prompt that can no longer happen.
 pub fn unapproved(app: *App, alias: []const u8, dir: []const u8) bool {
     const path = actions.projectPath(app.arena, dir) catch return false;
-    if (context.underHome(app.home, dir)) return false;
-    if (context.standing(app, alias)) return false;
+    if (trust.underHome(app.home, dir)) return false;
+    if (trust.standing(app, alias)) return false;
     const body = app_zig.readFileMaybe(app, path) orelse return false;
     for (actions.parse(app.arena, body) catch return false) |a| {
         const command = compose.expandedCommand(app, alias, dir, a) orelse continue;
         const record = (recordForCommand(app, dir, true, a.name, command) catch continue) orelse continue;
-        if (!context.isTrusted(app, record)) return true;
+        if (!trust.isTrusted(app, record)) return true;
     }
     return false;
 }
@@ -564,8 +562,8 @@ pub fn cmdTrust(app: *App, rest: [][]const u8) !u8 {
     for (rest) |a| {
         if (util.eqlFoldAscii(a, "--always")) always = true else try args.append(app.arena, a);
     }
-    if (args.items.len < 1 or args.items.len > 2 or (always and args.items.len != 1)) {
-        try app.err.writeAll("usage: nix --trust <alias> [segment|env]   (approve an alias's project actions, scripts, context sources and env.toml as they stand)\n");
+    if (args.items.len != 1) {
+        try app.err.writeAll("usage: nix --trust <alias>   (approve an alias's project actions and scripts as they stand)\n");
         try app.err.writeAll("       nix --trust <alias> --always         (standing trust: stop asking about this alias at all)\n");
         return 1;
     }
@@ -579,61 +577,15 @@ pub fn cmdTrust(app: *App, rest: [][]const u8) !u8 {
     if (always) return grantStanding(app, alias, dir);
     // Once an alias is standing-trusted there is nothing left to record, and
     // recording per-file rows anyway would leave approvals outliving the grant.
-    if (context.standing(app, alias)) {
+    if (trust.standing(app, alias)) {
         try app.out.print("{s}: standing trust already - config.toml `[trust] always` names it, so nothing asks.\n", .{alias});
         try app.out.writeAll("  Remove the name there to go back to per-file approval.\n");
         return 0;
     }
-    const merged = try loadContextsFor(app, alias, dir);
     var plan: Plan = .{};
-    // Project actions and scripts approve alongside context sources: one clone,
-    // one review, one command. Named-segment form (`--trust acme seg`) is asking
-    // about that segment specifically, so it leaves the action file alone.
-    if (args.items.len < 2) try planProject(app, alias, dir, &plan);
-    // The project's env.toml, under the reserved word `env`. A context segment
-    // could also be called "env", so the named form approves BOTH rather than
-    // making one of them unreachable - the loop below still matches it.
-    if (args.items.len < 2 or util.eqlFoldAscii(args.items[1], "env")) {
-        try env_zig.planEnv(app, alias, dir, &plan);
-    }
-    for (merged.contexts) |cd| {
-        if (args.items.len == 2 and !util.eqlFoldAscii(cd.segment, args.items[1])) continue;
-        // Resolve exactly as resolution will: an inline `run` wins, else the
-        // producer named by `uses`. A context with neither executes nothing and
-        // has nothing to approve.
-        const src = if (cd.run.len > 0)
-            try context.fromContext(app.arena, &cd)
-        else if (cd.uses.len > 0) blk: {
-            const p = segments.lookupProducer(merged.producers, cd.uses) orelse {
-                try app.err.print("{s}: unknown producer \"{s}\"\n", .{ cd.segment, cd.uses });
-                continue;
-            };
-            break :blk try context.fromProducer(app.arena, p, &cd);
-        } else continue;
-
-        const r = (try context.locate(app, src, alias, dir)) orelse continue;
-        if (r.implicit_trust) {
-            try app.out.print("{s}: already trusted (declared and scripted under {s})\n", .{ cd.segment, app.home });
-            continue;
-        }
-        if (context.isTrusted(app, r.record)) {
-            try app.out.print("{s}: already approved (unchanged)\n", .{cd.segment});
-            continue;
-        }
-        try plan.line(app.arena, "  context  {s} -> {s}\n", .{ cd.segment, r.script });
-        const label = try std.fmt.allocPrint(app.arena, "{s}|{s}", .{ alias, cd.segment });
-        const digests = try trust_review.digestFiles(app, dir, &.{ src.origin, r.script });
-        const review = try trust_review.summary(app, dir, label, "", digests, "    ", false);
-        try plan.show.appendSlice(app.arena, review.lines);
-        try plan.diffs.appendSlice(app.arena, review.diffs);
-        try plan.wrote(app.arena, "{s}: approved {s}\n", .{ cd.segment, r.script });
-        try plan.add(app.arena, .{
-            .record = r.record,
-            .label = label,
-            .digests = digests,
-            .files = try app.arena.dupe([]const u8, &.{ src.origin, r.script }),
-        });
-    }
+    // Project actions and scripts approve together: one clone, one review, one
+    // command.
+    try planProject(app, alias, dir, &plan);
     if (plan.grants.items.len == 0) {
         try app.err.writeAll("nothing new to approve\n");
         return 0;
@@ -664,7 +616,7 @@ pub fn cmdTrust(app: *App, rest: [][]const u8) !u8 {
 /// from config.toml, and deleting them would make ungranting silently stricter
 /// than it was before the grant.
 fn grantStanding(app: *App, alias: []const u8, dir: []const u8) !u8 {
-    if (context.standing(app, alias)) {
+    if (trust.standing(app, alias)) {
         try app.out.print("{s}: already has standing trust.\n", .{alias});
         return 0;
     }
@@ -672,8 +624,6 @@ fn grantStanding(app: *App, alias: []const u8, dir: []const u8) !u8 {
     try app.out.writeAll("Standing trust stops nix asking about this alias at all. It covers:\n");
     try app.out.writeAll("  - its project actions and the scripts they run\n");
     try app.out.writeAll("  - bare-name scripts in .nix/scripts/\n");
-    try app.out.writeAll("  - .nix/env.toml, which sets variables for every command run there\n");
-    try app.out.writeAll("  - its context sources\n");
     try app.out.writeAll("...as they stand AND as they are edited later, by anyone, including in a\n");
     try app.out.writeAll("shell with no console - so an agent that edits a script here can then run it\n");
     try app.out.writeAll("without a person seeing the change. Grant it for repos you write, not clones.\n");
@@ -692,31 +642,6 @@ fn grantStanding(app: *App, alias: []const u8, dir: []const u8) !u8 {
     return 0;
 }
 
-/// loadContextsFor merges an alias's context files in the same precedence order
-/// resolveSegmented uses, so `--trust` sees exactly what resolution will.
-/// Producers merge by name across the same three files.
-pub fn loadContextsFor(app: *App, alias: []const u8, dir: []const u8) !segments.SegFile {
-    var ctxs: std.ArrayList(segments.ContextDef) = .empty;
-    var prods: std.ArrayList(segments.ProducerDef) = .empty;
-    const paths = [_][]const u8{
-        try segments.localPath(app.arena, try store.toSlash(app.arena, dir)),
-        try segments.centralPath(app.arena, app.home, alias),
-        try segments.globalPath(app.arena, app.home),
-    };
-    for (paths) |p| {
-        const sf = try segments.loadSegmentsFile(app.arena, app.io, p);
-        outer: for (sf.contexts) |cd| {
-            for (ctxs.items) |m| if (util.eqlFoldAscii(m.segment, cd.segment)) continue :outer;
-            try ctxs.append(app.arena, cd);
-        }
-        next: for (sf.producers) |pd| {
-            for (prods.items) |m| if (util.eqlFoldAscii(m.name, pd.name)) continue :next;
-            try prods.append(app.arena, pd);
-        }
-    }
-    return .{ .contexts = ctxs.items, .producers = prods.items };
-}
-
 // ---- tests -------------------------------------------------------------------
 
 test "trust supersedes alias case variants" {
@@ -733,10 +658,10 @@ test "trust supersedes alias case variants" {
     var writer: std.Io.Writer = .fixed(&buffer);
     var app: App = .{ .arena = a, .io = io, .out = &writer, .err = &writer, .environ = .empty, .env_map = &env, .home = home, .argv0 = "nix", .json = false, .no_prompt = true };
     try recordTrust(&app, "new", "myproj|:build");
-    try std.testing.expect(!context.isTrusted(&app, "old"));
-    try std.testing.expect(!context.isTrusted(&app, "legacy"));
-    try std.testing.expect(context.isTrusted(&app, "other"));
-    try std.testing.expect(context.isTrusted(&app, "new"));
+    try std.testing.expect(!trust.isTrusted(&app, "old"));
+    try std.testing.expect(!trust.isTrusted(&app, "legacy"));
+    try std.testing.expect(trust.isTrusted(&app, "other"));
+    try std.testing.expect(trust.isTrusted(&app, "new"));
 }
 
 test "Plan.viewFiles: one editor invocation, no file twice" {

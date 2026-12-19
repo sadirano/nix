@@ -2,12 +2,12 @@
 //! scratch NIX_HOME. Covers the
 //! dispatch/IO seam the unit tests can't reach: add/resolve/remove,
 //! actions, segments, export→import, and the read-only --resolve guarantee.
-//! Interactive paths (fzf pickers, navigation subshells) and --secret (it edits
-//! the real Windows Credential Manager) are deliberately out of scope.
+//! Interactive paths (fzf pickers, navigation subshells) are deliberately out
+//! of scope.
 //!
 //! Windows-first, but it runs green on POSIX: a check whose SUBJECT is
-//! Windows (cmd's quoting, UAC, the registry PATH, the .exe wrappers, and
-//! the .cmd context-source fixtures) is wrapped in `c.windowsOnly(...)`,
+//! Windows (cmd's quoting, UAC, the registry PATH, the .exe wrappers) is
+//! wrapped in `c.windowsOnly(...)`,
 //! which skips it there and counts it separately from a missing-tool skip.
 //!
 //! Run with `zig build e2e`; argv[1] is the nix exe to test.
@@ -169,14 +169,6 @@ fn orderedFragments(hay: []const u8, fragments: []const []const u8) bool {
     return true;
 }
 
-fn pasteDoctorSection(out: []const u8) []const u8 {
-    const heading = "Paste hooks  (~/.nix/hooks.toml)\n";
-    const start = std.mem.indexOf(u8, out, heading) orelse return "";
-    const body = out[start + heading.len ..];
-    const end = std.mem.indexOf(u8, body, "\nSummary:") orelse body.len;
-    return body[0..end];
-}
-
 /// hasRow reports whether any line's first whitespace-delimited token equals
 /// `name` — i.e. a table row for that entry (not a substring anywhere).
 fn hasRow(hay: []const u8, name: []const u8) bool {
@@ -193,73 +185,6 @@ fn readFileOr(c: *Ctx, path: []const u8, fallback: []const u8) []const u8 {
     return Io.Dir.cwd().readFileAlloc(c.io, path, c.arena, .unlimited) catch fallback;
 }
 
-fn hookPaste(c: *Ctx, clip: []const u8, text_input: []const u8, typed: ?[]const u8) !RunResult {
-    return hookPasteAlias(c, "ph", clip, text_input, typed);
-}
-
-fn hookPasteAlias(c: *Ctx, alias: []const u8, clip: []const u8, text_input: []const u8, typed: ?[]const u8) !RunResult {
-    try writeFile(c, clip, text_input);
-    return if (typed) |name| c.run(&.{ alias, "--paste", name }) else c.run(&.{ alias, "--paste" });
-}
-
-fn hookSavedAt(c: *Ctx, r: RunResult, path: []const u8, input: []const u8) bool {
-    const printed = trim(r.out);
-    if (printed.len != path.len) return false;
-    for (printed, path) |left, right| {
-        const a = std.ascii.toLower(if (left == '\\') '/' else left);
-        const b = std.ascii.toLower(if (right == '\\') '/' else right);
-        if (a != b) return false;
-    }
-    return r.code == 0 and
-        std.mem.eql(u8, readFileOr(c, path, ""), input);
-}
-
-fn hookSavedDefault(c: *Ctx, r: RunResult, target: []const u8, input: []const u8) bool {
-    const path = trim(r.out);
-    const base = std.fs.path.basename(path);
-    return r.code == 0 and std.mem.endsWith(u8, base, ".md") and
-        std.mem.indexOfScalar(u8, base, '_') != null and
-        pathEql(std.fs.path.dirname(path) orelse "", target) and
-        std.mem.eql(u8, readFileOr(c, path, ""), input);
-}
-
-fn hookRequestHas(c: *Ctx, path: []const u8, alias: []const u8, key: []const u8) bool {
-    const raw = readFileOr(c, path, "");
-    const value = std.json.parseFromSliceLeaky(std.json.Value, c.arena, raw, .{}) catch return false;
-    if (value != .object) return false;
-    const request_alias = value.object.get("alias") orelse return false;
-    const hook_key = value.object.get("hook_key") orelse return false;
-    return request_alias == .string and std.mem.eql(u8, request_alias.string, alias) and
-        hook_key == .string and std.mem.eql(u8, hook_key.string, key);
-}
-
-fn hookStageEmpty(c: *Ctx, temp: []const u8) !bool {
-    var dir = try Io.Dir.cwd().openDir(c.io, temp, .{ .iterate = true });
-    defer dir.close(c.io);
-    var it = dir.iterate();
-    while (try it.next(c.io)) |entry| {
-        if (std.mem.startsWith(u8, entry.name, "nix-hook-")) return false;
-    }
-    return true;
-}
-
-fn hookTargetEmpty(c: *Ctx, target: []const u8) !bool {
-    var dir = try Io.Dir.cwd().openDir(c.io, target, .{ .iterate = true });
-    defer dir.close(c.io);
-    var it = dir.iterate();
-    return (try it.next(c.io)) == null;
-}
-
-fn hookAborted(c: *Ctx, r: RunResult, target: []const u8, clip: []const u8, input: []const u8, marker: []const u8, temp: []const u8) !bool {
-    return r.code == 1 and trim(r.out).len == 0 and
-        std.mem.startsWith(u8, r.err, "nix: paste hook \"namer\" failed: ") and
-        std.mem.endsWith(u8, trim(r.err), " - nothing saved (on_failure = abort)") and
-        std.mem.count(u8, r.err, "\n") == 1 and
-        std.mem.eql(u8, readFileOr(c, clip, ""), input) and
-        !proc.pathExists(c.io, marker) and try hookTargetEmpty(c, target) and
-        try hookStageEmpty(c, temp);
-}
-
 fn writeFile(c: *Ctx, path: []const u8, data: []const u8) !void {
     if (std.fs.path.dirname(path)) |d| try util.mkdirAll(c.io, d);
     // A POSIX script fixture, or a copy of the exe under a wrapper name, needs
@@ -268,18 +193,6 @@ fn writeFile(c: *Ctx, path: []const u8, data: []const u8) !void {
     const runnable = std.mem.endsWith(u8, path, ".sh") or std.mem.endsWith(u8, path, ".exe");
     const perms: Io.File.Permissions = if (runnable) .executable_file else .default_file;
     try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = data, .flags = .{ .permissions = perms } });
-}
-
-/// Large script bodies would fill the harness's stderr pipe before it reads
-/// stdout, so those fixtures start with the same approval a console records.
-fn approveJob(c: *Ctx, home: []const u8, scope: []const u8, file: []const u8, body: []const u8) !void {
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(body, &digest, .{});
-    const hex = std.fmt.bytesToHex(digest, .lower);
-    const line = try std.fmt.allocPrint(c.arena, "100 {s}/{s} approve {s}\n", .{ scope, file, &hex });
-    const path = join(c, &.{ home, "jobs", "runs.log" });
-    const updated = try std.mem.concat(c.arena, u8, &.{ readFileOr(c, path, ""), line });
-    try writeFile(c, path, updated);
 }
 
 extern "kernel32" fn CreateFileW(
@@ -395,32 +308,6 @@ fn sw3Fixture(init: std.process.Init, args: []const []const u8) !bool {
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = "sw3-editor-args.json", .data = json });
         return true;
     }
-    if (util.eqlFoldAscii(name, "sw3-context.exe")) {
-        const out = init.environ_map.get("NIX_CONTEXT_OUT") orelse return error.MissingContextOut;
-        const role = init.environ_map.get("NIX_SW3_ROLE") orelse return error.MissingRole;
-        const record = try std.fmt.allocPrint(arena, "{s}.out-path", .{role});
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = record, .data = out });
-        if (std.mem.eql(u8, role, "a")) {
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = "who=a\n" });
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = "a-written", .data = "" });
-            try sw3Wait(io, "b-started");
-        } else {
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = "b-started", .data = "" });
-            try sw3Wait(io, "a-read");
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = "who=b\n" });
-        }
-        return true;
-    }
-    if (util.eqlFoldAscii(name, "sw3-root.exe")) {
-        const expected = init.environ_map.get("NIX_SW3_DRIVE_ROOT") orelse return error.MissingRoot;
-        const alias_path = init.environ_map.get("NIX_ALIAS_PATH") orelse return error.MissingAliasPath;
-        var cwd: [std.fs.max_path_bytes]u8 = undefined;
-        const n = try std.process.currentPath(io, &cwd);
-        if (!util.eqlPathAscii(expected, cwd[0..n]) or !util.eqlPathAscii(expected, alias_path)) return error.WrongRoot;
-        const out = init.environ_map.get("NIX_CONTEXT_OUT") orelse return error.MissingContextOut;
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = "who=root\n" });
-        return true;
-    }
     return false;
 }
 
@@ -438,30 +325,9 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
         c.check(r.code == 1 and r.out.len == 0 and std.mem.eql(u8, r.err, "nix: g needs a pattern (usage: g <alias> <pat>)\n"), if (i == 0) "g requires a pattern without extra folders" else "g requires a pattern with extra folders", r);
     }
     try writeFile(c, cfg_path, saved_cfg);
-    if (!c.windowsOnly("concurrent contexts, drive roots and CRLF editor selections")) return;
+    if (!c.windowsOnly("drive roots and CRLF editor selections")) return;
     const bytes = try Io.Dir.cwd().readFileAlloc(c.io, harness, c.arena, .unlimited);
-    for ([_][]const u8{ "sw3-context.exe", "sw3-root.exe", "sw3-editor.exe" }) |name| try writeFile(c, join(c, &.{ home, "scripts", name }), bytes);
-    const race = join(c, &.{ project, "race" });
-    try util.mkdirAll(c.io, race);
-    _ = try c.run(&.{ "sw3race", race });
-    try writeFile(c, join(c, &.{ home, "segments", "sw3race.toml" }), "[[contexts]]\nsegment='race'\nrun='sw3-context'\nsource-template='/${who}'\ncache='0'\n");
-    try c.env.put("NIX_SW3_ROLE", "a");
-    defer _ = c.env.orderedRemove("NIX_SW3_ROLE");
-    var a = try std.process.spawn(c.io, .{ .argv = &.{ c.exe, "race@sw3race", "--resolve" }, .cwd = .{ .path = c.work }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe, .environ_map = c.env });
-    defer if (a.id != null) a.kill(c.io);
-    try sw3Wait(c.io, join(c, &.{ race, "a-written" }));
-    try c.env.put("NIX_SW3_ROLE", "b");
-    var b = try std.process.spawn(c.io, .{ .argv = &.{ c.exe, "race@sw3race", "--resolve" }, .cwd = .{ .path = c.work }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe, .environ_map = c.env });
-    defer if (b.id != null) b.kill(c.io);
-    const ar = try c.collect(&a);
-    try writeFile(c, join(c, &.{ race, "a-read" }), "");
-    const br = try c.collect(&b);
-    const a_path = readFileOr(c, join(c, &.{ race, "a.out-path" }), "");
-    const b_path = readFileOr(c, join(c, &.{ race, "b.out-path" }), "");
-    c.check(ar.code == 0 and hasLineFold(ar.out, join(c, &.{ race, "a" })), "concurrent uncached context A keeps its variables", ar);
-    c.check(br.code == 0 and hasLineFold(br.out, join(c, &.{ race, "b" })), "concurrent uncached context B keeps its variables", br);
-    c.check(a_path.len > 0 and b_path.len > 0 and !std.mem.eql(u8, a_path, b_path) and !proc.fileExists(c.io, a_path) and !proc.fileExists(c.io, b_path), "concurrent context output files are distinct and removed", null);
-
+    for ([_][]const u8{"sw3-editor.exe"}) |name| try writeFile(c, join(c, &.{ home, "scripts", name }), bytes);
     const slash_work = try std.mem.replaceOwned(u8, c.arena, c.work, "\\", "/");
     const drive_root = c.work[0..3];
     const relative = slash_work[3..];
@@ -469,14 +335,10 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
     const match_dir = join(c, &.{ c.work, "sw3-wild-match" });
     try util.mkdirAll(c.io, match_dir);
     _ = try c.run(&.{ "sw3drive", drive_root });
-    const decl = try std.fmt.allocPrint(c.arena, "[[contexts]]\nsegment='wild'\nsource-template='/{s}*{s}/sw3-wild-match'\n[[contexts]]\nsegment='ctx'\nrun='sw3-root'\nsource-template='/${{who}}'\ncache='0'\n[[contexts]]\nsegment='plain'\nsource-template='/leaf'\n", .{ relative[0..first_end], relative[first_end..] });
+    const decl = try std.fmt.allocPrint(c.arena, "[[contexts]]\nsegment='wild'\nsource-template='/{s}*{s}/sw3-wild-match'\n[[contexts]]\nsegment='plain'\nsource-template='/leaf'\n", .{ relative[0..first_end], relative[first_end..] });
     try writeFile(c, join(c, &.{ home, "segments", "sw3drive.toml" }), decl);
     var r = try c.run(&.{ "wild@sw3drive", "--no-prompt", "--resolve" });
     c.check(r.code == 0 and hasLineFold(r.out, match_dir), "a drive-root wildcard walks the root below cwd", r);
-    try c.env.put("NIX_SW3_DRIVE_ROOT", drive_root);
-    defer _ = c.env.orderedRemove("NIX_SW3_DRIVE_ROOT");
-    r = try c.run(&.{ "ctx@sw3drive", "--no-prompt", "--resolve" });
-    c.check(r.code == 0 and hasLineFold(r.out, join(c, &.{ drive_root, "root" })), "a drive-root context receives the absolute root", r);
     r = try c.run(&.{ "plain@sw3drive", "--resolve" });
     c.check(r.code == 0 and hasLineFold(r.out, join(c, &.{ drive_root, "leaf" })), "drive-root fragments use one separator", r);
 
@@ -496,7 +358,6 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
     defer captured.deinit();
     c.check(code == 0 and captured.value.len == 2 and pathEql(captured.value[0], join(c, &.{ project, "first.txt" })) and pathEql(captured.value[1], join(c, &.{ project, "second.txt" })), "CRLF selections pass clean editor arguments", .{ .code = code, .out = capture, .err = "" });
     _ = try c.run(&.{ "sw3", "--remove" });
-    _ = try c.run(&.{ "sw3race", "--remove" });
     _ = try c.run(&.{ "sw3drive", "--remove" });
 }
 
@@ -1041,299 +902,6 @@ pub fn main(init: std.process.Init) !void {
         c.check(r.code == 0 and hasLine(r.out, "sw2-bang") and !hasLine(r.out, "sw2-plain"), "-- preserves a command's leading bang", r);
     }
 
-    // --- private script actions ------------------------------------------------
-    {
-        const alias_jobs = join(&c, &.{ home, "jobs", "pa" });
-        const captured = join(&c, &.{ alias_jobs, "captured.cmd" });
-        const capture_body = "@echo off\r\necho captured-ran > captured-marker.txt\r\n";
-        try writeFile(&c, clip, capture_body);
-        var capture = try c.run(&.{ "--write", "pa", "captured.cmd" });
-        c.check(capture.code == 0 and std.mem.eql(u8, readFileOr(&c, captured, ""), capture_body) and
-            std.mem.indexOf(u8, capture.out, "saved .nix/jobs/pa/captured.cmd - run it with x pa :captured") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "captured-marker.txt" })), "w captures clipboard text without running it", capture);
-        capture = try c.run(&.{ "--write", "pa", "missing" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "w needs the file extension (.ps1 .py .js .cmd) - nix never guesses the language") != null, "w refuses a name without a supported extension", capture);
-        capture = try c.run(&.{ "--write", "pa", "../escape.cmd" });
-        c.check(capture.code == 1 and !proc.pathExists(io, join(&c, &.{ home, "jobs", "escape.cmd" })), "w refuses a name that escapes the jobs scope", capture);
-        capture = try c.run(&.{ "--write", "pa", "two words.cmd" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "letters, digits") != null and
-            !proc.pathExists(io, join(&c, &.{ alias_jobs, "two words.cmd" })), "w refuses a name with a space", capture);
-        capture = try c.run(&.{ "--write", "pa", "a;b.cmd" });
-        c.check(capture.code == 1 and !proc.pathExists(io, join(&c, &.{ alias_jobs, "a;b.cmd" })), "w refuses a name with shell syntax", capture);
-        capture = try c.run(&.{ "--write", "unregistered", "stray.cmd" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "unknown alias") != null and
-            !proc.pathExists(io, join(&c, &.{ home, "jobs", "unregistered" })), "w requires a registered alias", capture);
-        capture = try c.run(&.{ "--write", "pa", "captured.py" });
-        c.check(capture.code == 1 and !proc.pathExists(io, join(&c, &.{ alias_jobs, "captured.py" })) and
-            std.mem.eql(u8, readFileOr(&c, captured, ""), capture_body), "w refuses an existing basename with another extension", capture);
-        try writeFile(&c, clip, "");
-        capture = try c.run(&.{ "--write", "pa", "empty.cmd" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "clipboard is empty") != null and
-            !proc.pathExists(io, join(&c, &.{ alias_jobs, "empty.cmd" })), "w refuses an empty clipboard", capture);
-        try writeFile(&c, clip, "@echo off\r\necho global-captured\r\n");
-        if (c.windowsOnly("w multicall wrapper captures a global script")) {
-            const real_exe = c.exe;
-            const w_exe = join(&c, &.{ root, "w.exe" });
-            try writeFile(&c, w_exe, try Io.Dir.cwd().readFileAlloc(io, real_exe, arena, .unlimited));
-            c.exe = w_exe;
-            capture = try c.run(&.{ "--global", "globalcaptured.cmd" });
-            c.exe = real_exe;
-        } else {
-            capture = try c.run(&.{ "--write", "--global", "globalcaptured.cmd" });
-        }
-        c.check(capture.code == 0 and std.mem.indexOf(u8, capture.out, "x <any alias> :globalcaptured") != null and
-            std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ home, "jobs", "_global", "globalcaptured.cmd" }), ""), "global-captured") != null, "w --global saves in the shared script scope", capture);
-        try c.env.put("NIX_E2E_TTY", "0");
-        capture = try c.run(&.{ "pa", "--run", ":captured" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "is a script action nobody has approved yet") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "captured-marker.txt" })), "a captured script refuses to run without a console", capture);
-        try c.env.put("NIX_E2E_TTY", "1");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "echoargs.cmd" }), ":: nix: - Echo job arguments\r\n@echo off\r\necho job=%*\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "hello.cmd" }), ":: nix: uses=1 - Shadowed helper\r\n@echo job-shadow\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "defonly.cmd" }), "@echo default-shadow\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "seed.ps1" }), "# nix: uses=2 - Re-seed the ladder\nWrite-Output \"ps1 $args\"\n");
-        try writeFile(&c, join(&c, &.{ home, "jobs", "_global", "fromglobal.cmd" }), ":: nix: uses=3 - Global helper\r\n@echo off\r\necho global-job\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "check.ps1" }), "Write-Output wrong\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "check.py" }), "print('wrong')\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "bad.cmd" }), ":: nix: uses=0\r\n@echo off\r\necho ran > bad-job-marker.txt\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "permanent.py" }), "# nix: - Permanent helper\nprint('listed')\n");
-        // Past the 4096-byte header read: an ordinary comment that long is still
-        // a script with no header, and only a declaration that long refuses.
-        const longcomment_body = ":: " ++ &@as([4200]u8, @splat('a')) ++ "\r\n@echo long-comment-ok\r\n";
-        const longbang_body = "#!x\r\n:: " ++ &@as([4200]u8, @splat('a')) ++ "\r\n@echo long-bang-ok\r\n";
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longcomment.cmd" }), longcomment_body);
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longbang.cmd" }), longbang_body);
-        try approveJob(&c, home, "pa", "longcomment.cmd", longcomment_body);
-        try approveJob(&c, home, "pa", "longbang.cmd", longbang_body);
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longdecl.cmd" }), ":: nix: - " ++ &@as([4200]u8, @splat('a')) ++ "\r\n@echo off\r\necho ran > longdecl-marker.txt\r\n");
-        // Undecided at the bound: padding before `nix:`, the token cut by the
-        // bound, and a shebang that fills the read before line two starts.
-        try writeFile(&c, join(&c, &.{ alias_jobs, "padded.cmd" }), "::" ++ &@as([4200]u8, @splat(' ')) ++ "nix: uses=0\r\necho ran > padded-marker.txt\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "cuttoken.cmd" }), "::" ++ &@as([4092]u8, @splat(' ')) ++ "nix: uses=0\r\necho ran > cuttoken-marker.txt\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longshebang.cmd" }), "#!" ++ &@as([4200]u8, @splat('x')) ++ "\r\n:: nix: uses=0\r\necho ran > longshebang-marker.txt\r\n");
-        var r = try c.run(&.{ "pa", "--run", ":" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "[job] Echo job arguments") != null and
-            std.mem.indexOf(u8, r.out, "[once 0/2] Re-seed the ladder") != null and
-            std.mem.indexOf(u8, r.out, "[job] Permanent helper") != null, "script jobs list with permanent and once descriptions", r);
-        c.check(std.mem.indexOf(u8, r.err, "nix: jobs/pa/hello.cmd is shadowed by :hello from a toml file") != null and
-            hasRow(r.out, ":hello"), "listing reports a job shadowed by toml", r);
-        r = try c.run(&.{ "--no-prompt", "--actions" });
-        c.check(r.code == 0 and hasRow(r.out, "pa") and std.mem.indexOf(u8, r.out, ":echoargs") != null and
-            std.mem.indexOf(u8, r.out, ":fromglobal") == null and
-            std.mem.indexOf(u8, r.out, ":defonly") == null, "global palette includes alias jobs but hides global and default-shadowed jobs", r);
-        r = try c.run(&.{ "pa", "--run", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "from-project") != null and
-            std.mem.indexOf(u8, r.out, "job-shadow") == null, "a toml action wins over a same-name job", r);
-        r = try c.run(&.{ "pa", "--run", ":check" });
-        c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "nix: jobs/pa has check.ps1 and check.py - keep one") != null, "duplicate job basenames refuse deterministically", r);
-        r = try c.run(&.{ "pa", "--run", ":bad" });
-        c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "bad nix: header") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "bad-job-marker.txt" })), "a malformed job header refuses before running", r);
-        r = try c.run(&.{"--doctor"});
-        c.check(std.mem.indexOf(u8, r.out, "jobs/pa/hello.cmd is shadowed") != null and
-            std.mem.indexOf(u8, r.out, "jobs/pa/bad.cmd: bad nix: header") != null and
-            std.mem.indexOf(u8, r.out, "jobs/pa has check.ps1 and check.py") != null, "doctor reports shadowed, malformed and duplicate script actions", r);
-        r = try c.run(&.{ "--keep", "pa", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "jobs/pa/hello.cmd") != null and
-            std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ alias_jobs, "hello.cmd" }), ""), "nix: - Shadowed helper") != null, "--keep finds a shadowed script through its script tiers", r);
-        r = try c.run(&.{ "--keep", "pa", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "nix: :hello is already permanent") != null, "--keep reports an already permanent script", r);
-        r = try c.run(&.{ "--keep", "pa", ":missing-job" });
-        c.check(r.code == 1, "--keep fails when neither script tier has the name", r);
-        // These two RUN a .cmd, so they need cmd; the refusals below never
-        // start a runtime and hold everywhere.
-        if (c.windowsOnly("a long ordinary first comment still runs")) {
-            r = try c.run(&.{ "pa", "--run", ":longcomment" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "long-comment-ok") != null, "a first comment longer than the header read is no header, not a bad one", r);
-            r = try c.run(&.{ "pa", "--run", ":longbang" });
-            c.check(std.mem.indexOf(u8, r.out, "long-bang-ok") != null and std.mem.indexOf(u8, r.err, "bad nix: header") == null, "the same holds for a long comment on the line after a shebang", r);
-        }
-        inline for (.{ "padded", "cuttoken", "longshebang" }) |name| {
-            r = try c.run(&.{ "pa", "--run", ":" ++ name });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "header exceeds 4096 bytes") != null and
-                !proc.pathExists(io, join(&c, &.{ pa, name ++ "-marker.txt" })), "an undecided header at the read bound refuses: " ++ name, r);
-        }
-        r = try c.run(&.{ "pa", "--run", ":longdecl" });
-        c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "header exceeds 4096 bytes") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "longdecl-marker.txt" })), "a nix: declaration longer than the header read refuses", r);
-
-        if (c.windowsOnly("Windows script jobs run through cmd and PowerShell")) {
-            const log_path = join(&c, &.{ home, "jobs", "runs.log" });
-            const budget_path = join(&c, &.{ alias_jobs, "budget.cmd" });
-            const budget_body = ":: nix: uses=1 - Spend once\r\n@echo off\r\necho budget-ran\r\n";
-            try writeFile(&c, budget_path, budget_body);
-            const central_pa = join(&c, &.{ home, "actions", "pa.toml" });
-            const central_base = "[actions]\nhello = \"echo from-central\"\nonly = \"echo central-only\"\n";
-            try writeFile(&c, central_pa, central_base ++ "wrapper = \":budget\"\n");
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "pa", "--run", ":wrapper" });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, ":wrapper refers to :budget, a script action - run it directly with x pa :budget") != null and
-                std.mem.indexOf(u8, r.out, "budget-ran") == null and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd start") == null, "a toml reference to a script job refuses before execution", r);
-            try writeFile(&c, central_pa, central_base);
-            r = try c.run(&.{ "pa", "--run", ":budget" });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "is a script action nobody has approved yet") != null and
-                std.mem.indexOf(u8, r.out, "budget-ran") == null and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd start") == null, "an unapproved job refuses without a console and leaves no start", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-            r = try c.runAnswering(&.{ "pa", "--run", ":budget" }, "n\n");
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.out, "budget-ran") == null and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd approve ") == null, "declining the script review records no approval and runs nothing", r);
-            r = try c.runAnswering(&.{ "pa", "--run", ":budget" }, "y\n");
-            c.check(r.code == 0 and hasLine(r.out, "budget-ran") and
-                std.mem.indexOf(u8, r.err, budget_path) != null and std.mem.indexOf(u8, r.err, budget_body) != null and
-                std.mem.indexOf(u8, r.err, "run it? [y/N]") != null, "first job run shows its full content and asks", r);
-            var log = readFileOr(&c, log_path, "");
-            c.check(std.mem.count(u8, log, "pa/budget.cmd approve ") == 1 and
-                std.mem.count(u8, log, "pa/budget.cmd start\n") == 1 and
-                std.mem.count(u8, log, "pa/budget.cmd ok\n") == 1, "an approved successful job records approval, start and ok", null);
-            r = try c.run(&.{ "pa", "--run", ":" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "[spent 1/1] Spend once") != null and
-                std.mem.indexOf(u8, r.out, "[once 0/2] Re-seed the ladder") != null, "listing shows once and spent counts", r);
-            r = try c.run(&.{ "pa", "--run", ":budget" });
-            c.check(r.code == 0 and hasLine(r.out, "budget-ran") and
-                std.mem.indexOf(u8, r.err, "nix: :budget is spent (1/1); nix --clean removes it") != null, "a spent job warns but still runs", r);
-
-            const spaced_body = ":: nix: uses=1 - Spaced job\r\n@echo off\r\necho spaced-job-ran\r\n";
-            try writeFile(&c, join(&c, &.{ alias_jobs, "two words.cmd" }), spaced_body);
-            r = try c.runAnswering(&.{ "pa", "--run", ":two words" }, "y\n");
-            c.check(r.code == 0 and hasLine(r.out, "spaced-job-ran") and
-                std.mem.indexOf(u8, r.err, "run it? [y/N]") != null, "a spaced script job is approved and runs", r);
-            r = try c.run(&.{ "pa", "--run", ":" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "[spent 1/1] Spaced job") != null, "a spaced job lists as spent after one run", r);
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "pa", "--run", ":two words" });
-            c.check(r.code == 0 and hasLine(r.out, "spaced-job-ran") and
-                std.mem.indexOf(u8, r.err, "run it?") == null and
-                std.mem.count(u8, readFileOr(&c, log_path, ""), "pa/two words.cmd approve ") == 1, "a spaced job reuses approval without a console", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-
-            const fail_path = join(&c, &.{ alias_jobs, "failjob.cmd" });
-            try writeFile(&c, fail_path, "@echo off\r\nexit /b 7\r\n");
-            r = try c.runAnswering(&.{ "pa", "--run", ":failjob" }, "y\n");
-            log = readFileOr(&c, log_path, "");
-            c.check(r.code == 7 and std.mem.count(u8, log, "pa/failjob.cmd start\n") == 1 and
-                std.mem.count(u8, log, "pa/failjob.cmd ok\n") == 0, "a failed job records start but no use", r);
-
-            try writeFile(&c, budget_path, ":: nix: uses=1 - Spend once\r\n@echo off\r\necho edited-budget-ran\r\n");
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "pa", "--run", ":budget" });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "nobody has approved yet") != null and
-                std.mem.indexOf(u8, r.out, "edited-budget-ran") == null, "editing an approved job re-arms confirmation without clearing uses", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-
-            r = try c.runAnswering(&.{ "pa", "--run", ":echoargs", "first", "second" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "job=first second") and
-                std.mem.indexOf(u8, r.err, "nix: shorter:") == null, "a .cmd job runs with appended arguments and no lint hint", r);
-            r = try c.runAnswering(&.{ "pa", "--run", ":seed", "now" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "ps1 now"), "a .ps1 job runs through PowerShell", r);
-            r = try c.runAnswering(&.{ "pa", "--run", ":fromglobal" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "global-job"), "a global script job runs from an alias", r);
-            r = try c.run(&.{ "pb", "--run", ":fromglobal" });
-            c.check(r.code == 0 and hasLineFold(r.out, "global-job") and
-                std.mem.indexOf(u8, r.err, "run it?") == null and
-                std.mem.count(u8, readFileOr(&c, log_path, ""), "_global/fromglobal.cmd ok\n") == 2, "a global job shares approval and uses across aliases", r);
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "--keep", "pa", ":fromglobal" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "jobs/_global/fromglobal.cmd") != null and
-                std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ home, "jobs", "_global", "fromglobal.cmd" }), ""), "nix: - Global helper") != null, "--keep uses the global script tier when the alias tier has no match", r);
-            r = try c.run(&.{ "pb", "--run", ":fromglobal" });
-            c.check(r.code == 0 and hasLineFold(r.out, "global-job") and std.mem.indexOf(u8, r.err, "run it?") == null, "a kept global script carries approval across aliases", r);
-
-            try writeFile(&c, central_pa, central_base ++ "budget = \"echo shadow\"\n");
-            r = try c.run(&.{"--clean"});
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "pa/budget.cmd  spent") != null and
-                std.mem.indexOf(u8, r.out, "pa/two words.cmd  spent") != null and
-                proc.pathExists(io, budget_path) and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd ok") != null, "--clean lists shadowed candidates without a console and changes nothing", r);
-            r = try c.run(&.{"--doctor"});
-            c.check(std.mem.indexOf(u8, r.out, "script actions waiting for nix --clean") != null and
-                std.mem.indexOf(u8, r.out, "jobs/pa/budget.cmd is shadowed") != null, "doctor reports a spent shadowed script waiting for clean", r);
-            r = try c.run(&.{ "--keep", "pa", ":two words" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "jobs/pa/two words.cmd") != null and
-                std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ alias_jobs, "two words.cmd" }), ""), "nix: - Spaced job") != null, "--keep removes the budget and prints the changed script", r);
-            r = try c.run(&.{ "pa", "--run", ":" });
-            c.check(std.mem.indexOf(u8, r.out, "[job] Spaced job") != null, "--keep changes a once action into a permanent job", r);
-            r = try c.run(&.{ "pa", "--run", ":two words" });
-            c.check(r.code == 0 and hasLine(r.out, "spaced-job-ran") and std.mem.indexOf(u8, r.err, "run it?") == null, "--keep carries the old approval to nix's own rewrite", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-            r = try c.runAnswering(&.{"--clean"}, "y\n");
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.err, "delete these 1? [y/N]") != null and
-                !proc.pathExists(io, budget_path) and proc.pathExists(io, join(&c, &.{ alias_jobs, "two words.cmd" })) and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd") == null, "--clean confirms once, deletes only candidates and prunes their log lines", r);
-            try writeFile(&c, central_pa, central_base);
-
-            const locked_path = join(&c, &.{ alias_jobs, "locked.cmd" });
-            try writeFile(&c, locked_path, ":: nix: - Alias locked job\r\n@echo alias-locked\r\n");
-            try writeFile(&c, join(&c, &.{ home, "jobs", "_global", "locked.cmd" }), ":: nix: - Global locked substitute\r\n@echo global-locked\r\n");
-            if (comptime proc.is_windows) {
-                const locked = try openExclusive(&c, locked_path);
-                defer std.os.windows.CloseHandle(locked);
-                const duplicate_member = try openExclusive(&c, join(&c, &.{ alias_jobs, "check.ps1" }));
-                defer std.os.windows.CloseHandle(duplicate_member);
-
-                r = try c.run(&.{ "pa", "--run", ":echoargs", "still", "runs" });
-                c.check(r.code == 0 and hasLineFold(r.out, "job=still runs"), "an unreadable sibling does not stop an unrelated job", r);
-                r = try c.run(&.{ "pa", "--run", ":" });
-                c.check(r.code == 0 and hasRow(r.out, ":echoargs") and hasRow(r.out, ":locked") and
-                    std.mem.indexOf(u8, r.out, "[job] (unreadable)") != null and
-                    std.mem.indexOf(u8, r.out, locked_path) != null and
-                    std.mem.indexOf(u8, r.out, "Global locked substitute") == null, "an unreadable job lists in its alias scope without yielding to global", r);
-                r = try c.run(&.{ "pa", "--run", ":check" });
-                c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "nix: jobs/pa has check.ps1 and check.py - keep one") != null, "an unreadable duplicate member still gets the collision diagnostic", r);
-                r = try c.run(&.{ "pa", "--run", ":locked" });
-                const read_prefix = try std.fmt.allocPrint(c.arena, "nix: {s}: cannot read (", .{locked_path});
-                c.check(r.code == 1 and std.mem.indexOf(u8, r.err, read_prefix) != null and
-                    std.mem.indexOf(u8, r.out, "global-locked") == null, "executing an unreadable job fails without global fallback", r);
-            }
-
-            const spaced_home = join(&c, &.{ root, "home with space" });
-            try c.env.put("NIX_HOME", spaced_home);
-            const registered = try c.run(&.{ "sp", pa });
-            c.check(registered.code == 0, "an alias registers under a spaced NIX_HOME", registered);
-            try writeFile(&c, join(&c, &.{ spaced_home, "jobs", "sp", "spaced.cmd" }), "@echo off\r\necho spaced-home-job\r\n");
-            r = try c.runAnswering(&.{ "sp", "--run", ":spaced" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "spaced-home-job"), "a script job runs from a NIX_HOME containing a space", r);
-            try c.env.put("NIX_HOME", home);
-        }
-        const self_job = join(&c, &.{ home, "jobs", ".nix", "sw2keep.cmd" });
-        try writeFile(&c, self_job, ":: nix: uses=1 - Self keep\r\n@echo off\r\n");
-        const kept = try c.run(&.{ "--keep", ".NIX", ":sw2keep" });
-        c.check(kept.code == 0 and std.mem.indexOf(u8, readFileOr(&c, self_job, ""), "uses=1") == null and
-            std.mem.indexOf(u8, kept.out, "sw2keep.cmd") != null, "--keep accepts the self alias case-insensitively", kept);
-        try Io.Dir.cwd().deleteTree(io, join(&c, &.{ home, "jobs", ".nix" }));
-        // Later palette and editor checks start from an empty action store.
-        try Io.Dir.cwd().deleteTree(io, alias_jobs);
-        try Io.Dir.cwd().deleteTree(io, join(&c, &.{ home, "jobs", "_global" }));
-    }
-
-    // A scope that names a directory elsewhere must never be opened by clean.
-    {
-        const foreign = join(&c, &.{ root, "outside-jobs" });
-        const foreign_script = join(&c, &.{ foreign, "foreign.cmd" });
-        const linked = join(&c, &.{ home, "jobs", "linked" });
-        try writeFile(&c, foreign_script, ":: nix: uses=1\r\n@echo outside\r\n");
-        try writeFile(&c, join(&c, &.{ home, "jobs", "runs.log" }), "100 linked/foreign.cmd ok\n");
-        if (c.windowsOnly("a junction scope is not followed by --clean")) {
-            const mk = try c.runCommand(&.{ "cmd", "/c", "mklink", "/J", linked, foreign }, null);
-            c.check(mk.code == 0, "the --clean junction fixture is created", mk);
-            if (mk.code == 0) {
-                try c.env.put("NIX_E2E_TTY", "0");
-                const r = try c.run(&.{"--clean"});
-                c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "nothing to clean") != null and
-                    proc.pathExists(io, foreign_script), "--clean skips a junction scope", r);
-                try c.env.put("NIX_E2E_TTY", "1");
-            }
-        } else {
-            try Io.Dir.cwd().symLink(io, foreign, linked, .{ .is_directory = true });
-            try c.env.put("NIX_E2E_TTY", "0");
-            const r = try c.run(&.{"--clean"});
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "nothing to clean") != null and
-                proc.pathExists(io, foreign_script), "--clean skips a symlink scope", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-        }
-    }
-
     // --- provenance gate (cloned actions and scripts) --------------------------
     // On its own alias: every check here turns on approval state, and sharing pa
     // would make these tests and the ones above depend on each other's order.
@@ -1741,18 +1309,14 @@ pub fn main(init: std.process.Init) !void {
         r = try c.run(&.{ "--no-prompt", "ps", "--run", ":build" });
         c.check(r.code == 0 and hasLineFold(r.out, "ps-two"), "standing trust holds under --no-prompt too", r);
 
-        // It reaches the other three gated things, not just actions.toml.
+        // It reaches project scripts too, not just actions.toml.
         const ps_script = join(&c, &.{ ps, ".nix", "scripts", if (proc.is_windows) "ran.cmd" else "ran.sh" });
         try writeFile(&c, ps_script, if (proc.is_windows) "@echo ps-script\n" else "#!/bin/sh\necho ps-script\n");
         r = try c.run(&.{ "ps", "--run", "ran" });
         c.check(r.code == 0 and hasLineFold(r.out, "ps-script"), "a project script under standing trust runs unapproved", r);
-        try writeFile(&c, join(&c, &.{ ps, ".nix", "env.toml" }), "[env]\nPS_VAR = \"ps-env\"\n");
-        try writeFile(&c, ps_actions, if (proc.is_windows)
-            "[actions]\nshow = \"echo var=[%PS_VAR%]\"\n"
-        else
-            "[actions]\nshow = \"echo var=[$PS_VAR]\"\n");
+        try writeFile(&c, ps_actions, "[actions]\nshow = \"echo ps-show\"\n");
         r = try c.run(&.{ "ps", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "var=[ps-env]") != null, "an unapproved env.toml injects under standing trust", r);
+        c.check(r.code == 0 and hasLineFold(r.out, "ps-show"), "a new action under standing trust runs unapproved", r);
 
         // --doctor names it, because a grant that outlives the session has to be
         // findable by someone who has forgotten making it.
@@ -1765,88 +1329,6 @@ pub fn main(init: std.process.Init) !void {
         Io.Dir.cwd().deleteFile(io, cfg) catch {};
         r = try c.run(&.{ "ps", "--run", ":show" });
         c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "not been approved") != null, "removing the name from config.toml re-arms the gate", r);
-    }
-
-    // --- per-project environment (.nix/env.toml) --------------------------------
-    {
-        const pe = join(&c, &.{ root, "proj", "pe" });
-        const pf = join(&c, &.{ root, "proj", "pf" });
-        util.mkdirAll(io, pe) catch {};
-        _ = try c.run(&.{ "pe", pe });
-        util.mkdirAll(io, pf) catch {};
-        _ = try c.run(&.{ "pf", pf });
-        // One action, echoing the variables back through the shell nix spawns.
-        const show = if (proc.is_windows)
-            "[actions]\nshow = \"echo url=[%DATABASE_URL%] region=[%REGION%]\"\n"
-        else
-            "[actions]\nshow = \"echo url=[$DATABASE_URL] region=[$REGION]\"\n";
-        try writeActions(&c, "pe", pe, show);
-
-        // The committed layer arrives with the clone, so it sets NOTHING until
-        // its bytes are approved - and says so without refusing the run, since
-        // an environment file must never make a directory unreachable.
-        const pe_env = join(&c, &.{ pe, ".nix", "env.toml" });
-        try writeFile(&c, pe_env, "[env]\nDATABASE_URL = \"from-project\"\nREGION = \"eu-west-1\"\n");
-        var r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "from-project") == null and
-            std.mem.indexOf(u8, r.err, "nix --trust pe env") != null, "an unapproved env.toml sets nothing, and the run still happens", r);
-
-        r = try c.trust(&.{ "pe", "env" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "env: approved") != null, "--trust <alias> env approves the file", r);
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "url=[from-project]") != null and
-            std.mem.indexOf(u8, r.out, "region=[eu-west-1]") != null, "an approved env.toml reaches the command", r);
-
-        // Editing it re-arms the gate, exactly as it does for actions.toml: what
-        // was approved is the text that was read, not the filename.
-        try writeFile(&c, pe_env, "[env]\nDATABASE_URL = \"from-project-v2\"\nREGION = \"eu-west-1\"\n");
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(std.mem.indexOf(u8, r.out, "from-project-v2") == null and
-            std.mem.indexOf(u8, r.err, "not been approved") != null, "editing env.toml re-arms the gate", r);
-        _ = try c.trust(&.{"pe"}); // the bare form covers env too
-
-        // The PRIVATE central layer wins - the override that doesn't dirty the
-        // repo - and matches the project's name case-insensitively. The
-        // differently-cased spelling is read back through %DATABASE_URL%, which
-        // only a Windows environment folds; elsewhere the same name is used.
-        try writeFile(&c, join(&c, &.{ home, "env", "pe.toml" }), if (proc.is_windows)
-            "[env]\ndatabase_url = \"from-central\"\n"
-        else
-            "[env]\nDATABASE_URL = \"from-central\"\n");
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "url=[from-central]") != null and
-            std.mem.indexOf(u8, r.out, "region=[eu-west-1]") != null, "the central layer overrides one key and leaves the rest", r);
-
-        // --env is the read-only view: provenance per key, and a secret shown as
-        // the reference it is rather than the value it would resolve to.
-        try writeFile(&c, join(&c, &.{ home, "env", "pe.toml" }), "[env]\ndatabase_url = \"from-central\"\nTOKEN = \"${secret:nix-e2e-absent}\"\n");
-        r = try c.run(&.{ "pe", "--env" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "central") != null and
-            std.mem.indexOf(u8, r.out, "project") != null and
-            std.mem.indexOf(u8, r.out, "${secret:nix-e2e-absent}") != null and
-            std.mem.indexOf(u8, r.out, "unset") != null, "--env prints provenance and masks secrets", r);
-
-        // A secret nobody stored stops the run BEFORE the spawn: a
-        // half-configured command that looks like it worked is the bad outcome.
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "url=") == null and
-            std.mem.indexOf(u8, r.err, "nix --secret set nix-e2e-absent") != null, "an unresolvable secret aborts the run before anything spawns", r);
-        try writeFile(&c, join(&c, &.{ home, "env", "pe.toml" }), "[env]\ndatabase_url = \"from-central\"\n");
-
-        // Names nix owns are refused, loudly. PATH especially: aliasRunEnv
-        // rebuilds it every call, so a value set here would be both overridden
-        // and later removed as stale.
-        try writeFile(&c, join(&c, &.{ home, "env", "pf.toml" }), "[env]\nPATH = \"C:/nowhere\"\nNIX_ALIAS = \"lies\"\n1BAD = \"x\"\n");
-        r = try c.run(&.{ "pf", "--env" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "refused") != null and
-            std.mem.indexOf(u8, r.out, "PATH") != null and
-            std.mem.indexOf(u8, r.out, "NIX_ALIAS") != null and
-            std.mem.indexOf(u8, r.out, "1BAD") != null, "reserved and malformed names are refused", r);
-
-        // Leave nothing behind: later sections run these aliases too.
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "pe.toml" })) catch {};
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "pf.toml" })) catch {};
-        Io.Dir.cwd().deleteFile(io, pe_env) catch {};
     }
 
     // --- a bare `:` is the palette, from any command ----------------------------
@@ -2325,21 +1807,9 @@ pub fn main(init: std.process.Init) !void {
         const fake_editor = join(&c, &.{ root, "fakeed.cmd" });
         try writeFile(&c, fake_editor, "@echo off\r\necho EDITARGS %*\r\n");
         try c.env.put("EDITOR", fake_editor);
-        const edit_job = join(&c, &.{ home, "jobs", "pa", "editjob.cmd" });
-        const shadowed_edit_job = join(&c, &.{ home, "jobs", "pa", "hello.cmd" });
-        try writeFile(&c, edit_job, "@echo off\r\n");
-        try writeFile(&c, shadowed_edit_job, "@echo off\r\n");
         c.exe = e_exe;
-        var r = try c.run(&.{ "pa", ":editjob" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "EDITARGS") != null and
-            std.ascii.findIgnoreCase(r.out, edit_job) != null, "e <alias> :<job> opens the script chosen by run resolution", r);
-        r = try c.run(&.{ "pa", ":editjob", "notes.txt" });
-        c.check(r.code == 0 and std.ascii.findIgnoreCase(r.out, edit_job) != null and std.mem.indexOf(u8, r.out, "notes.txt") != null and
-            std.mem.indexOf(u8, r.out, ":editjob") == null, "e <alias> :<job> with more files opens the script and the rest", r);
-        r = try c.run(&.{ "pa", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "EDITARGS :hello") != null, "e leaves a toml action's name unchanged when it shadows a script", r);
-        try Io.Dir.cwd().deleteFile(io, edit_job);
-        try Io.Dir.cwd().deleteFile(io, shadowed_edit_job);
+        var r = try c.run(&.{ "pa", ":hello" });
+        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "EDITARGS :hello") != null, "e passes a toml action's name to the editor unchanged", r);
         const def_actions = join(&c, &.{ home, "actions", "_default.toml" });
         const before = readFileOr(&c, def_actions, "");
         r = try c.run(&.{":brandnew"});
@@ -2579,7 +2049,7 @@ pub fn main(init: std.process.Init) !void {
 
         try writeFile(&c, join(&c, &.{ home, "segments", "pa.toml" }), "[[contexts]]\nsegment = \"data\"\nrun = \"src\"\ntarget = \"${NIX_E2E_DATA}/pa\"\n");
         const r5 = try c.run(&.{ "data@pa", "--resolve" });
-        c.check(r5.code != 0 and std.mem.indexOf(u8, r5.err, "cannot be combined") != null, "a target refuses a run source it could not use", r5);
+        c.check(r5.code != 0 and std.mem.indexOf(u8, r5.err, "`run` (context sources) was removed") != null, "a segment that still sets run is refused and names the key", r5);
         if (c.windowsOnly("a drive-root target keeps its root")) {
             const drive = home[0..2];
             const host_root = try std.fmt.allocPrint(c.arena, "{s}\\", .{drive});
@@ -2683,114 +2153,17 @@ pub fn main(init: std.process.Init) !void {
         try writeFile(&c, join(&c, &.{ home, "segments", "pa.toml" }), "[[contexts]]\nsegment = \"docs\"\nsource-template = \"/documentation\"\n");
     }
 
-    // --- context sources (run + trust + cache) ------------------------------------
-    // Declared project-locally, so it must refuse until approved. The script
-    // writes to $NIX_CONTEXT_OUT and prints to stdout, proving the noise on
-    // stdout never becomes a variable.
-    if (c.windowsOnly("context sources (.cmd fixtures)")) {
-        const scripts = join(&c, &.{ pa, ".nix", "scripts" });
-        util.mkdirAll(io, scripts) catch {};
-        try writeFile(&c, join(&c, &.{ scripts, "lookup.cmd" }),
-            \\@echo off
-            \\echo client_name=NOT_THIS
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ pa, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "task"
-            \\run = "lookup ${task}"
-            \\source-template = "/${client_name}/${task}"
-            \\
-        );
-        var r = try c.run(&.{ "task:123@pa", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null, "an unapproved context source refuses and says how to approve", r);
-
-        const context_editor = join(&c, &.{ root, "context-editor.cmd" });
-        try writeFile(&c, context_editor, "@echo off\r\n>\"%NIX_HOME%\\sw2-context-edit.txt\" echo %*\r\n>\"%NIX_HOME%\\sw2-context-edit.done\" echo done\r\n");
-        try c.env.put("EDITOR", context_editor);
-        r = try c.runAnswering(&.{ "--trust", "pa", "task" }, "e\nn\n");
-        _ = try c.runCommand(&.{ "pwsh", "-NoProfile", "-Command", "$limit = [DateTime]::UtcNow.AddSeconds(5); while (-not (Test-Path -LiteralPath (Join-Path $env:NIX_HOME 'sw2-context-edit.done')) -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }" }, null);
-        const edited = try std.mem.replaceOwned(u8, arena, readFileOr(&c, join(&c, &.{ home, "sw2-context-edit.txt" }), ""), "/", "\\");
-        c.check(r.code != 0 and std.ascii.findIgnoreCase(edited, join(&c, &.{ pa, ".nix", "segments.toml" })) != null and
-            std.ascii.findIgnoreCase(edited, join(&c, &.{ scripts, "lookup.cmd" })) != null and
-            std.mem.count(u8, r.err, "opening 2 file(s)") == 1, "context trust opens both declaration and script in one editor", r);
-        try c.env.put("EDITOR", "notepad");
-        r = try c.trust(&.{ "pa", "task" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "approved") != null, "--trust approves the context source", r);
-
-        const expected = join(&c, &.{ pa, "acme", "123" });
-        r = try c.run(&.{ "task:123@pa", "--resolve" });
-        c.check(r.code == 0 and pathEql(trim(r.out), expected), "a context source's variable feeds source-template", r);
-        // The script echoed client_name=NOT_THIS on stdout; only the
-        // $NIX_CONTEXT_OUT value may reach the path.
-        c.check(std.mem.indexOf(u8, r.out, "NOT_THIS") == null, "script stdout never becomes a variable", r);
-
-        // Editing the script must invalidate the approval, not just the cache.
-        try writeFile(&c, join(&c, &.{ scripts, "lookup.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=other
-            \\
-        );
-        r = try c.run(&.{ "task:123@pa", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null, "editing the script re-arms the trust gate", r);
-    }
-
-    // --- named producers (issue #3) -----------------------------------------------
-    // The producer and its script are central (the machine owner's), so a
-    // project file that merely `uses` it is inert data and needs no approval.
-    if (c.windowsOnly("named producers (.cmd fixtures)")) {
-        util.mkdirAll(io, join(&c, &.{ home, "scripts" })) catch {};
-        try writeFile(&c, join(&c, &.{ home, "scripts", "ticket.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ home, "segments.toml" }),
-            \\[[producers]]
-            \\name = "ticket"
-            \\run = "ticket ${t}"
-            \\
-        );
-        // Two aliases, one producer, two different path shapes.
-        try writeFile(&c, join(&c, &.{ home, "segments", "pa.toml" }),
-            \\[[contexts]]
-            \\segment = "t"
-            \\uses = "ticket"
-            \\source-template = "/${client_name}/${t}"
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ pb, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "t"
-            \\uses = "ticket"
-            \\source-template = "/tickets/${t}-${client_name}"
-            \\
-        );
-        var r = try c.run(&.{ "t:9@pa", "--resolve" });
-        c.check(r.code == 0 and pathEql(trim(r.out), join(&c, &.{ pa, "acme", "9" })), "a context resolves through a named producer", r);
-
-        r = try c.run(&.{ "t:9@pb", "--resolve" });
-        c.check(
-            r.code == 0 and pathEql(trim(r.out), join(&c, &.{ pb, "tickets", "9-acme" })),
-            "a project-local context reuses a central producer with its own shape, unapproved",
-            r,
-        );
-
-        // A project shipping its OWN producer still hits the ledger.
-        try writeFile(&c, join(&c, &.{ pb, ".nix", "segments.toml" }),
-            \\[[producers]]
-            \\name = "own"
-            \\run = "ticket ${t}"
-            \\
-            \\[[contexts]]
-            \\segment = "t"
-            \\uses = "own"
-            \\source-template = "/${client_name}"
-            \\
-        );
-        r = try c.run(&.{ "t:9@pb", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null, "a project-declared producer still needs approval", r);
+    // --- a ${secret:} reference is refused before anything runs -----------------
+    {
+        const psec = join(&c, &.{ root, "proj", "psec" });
+        try util.mkdirAll(io, psec);
+        _ = try c.run(&.{ "psec", psec });
+        try writeFile(&c, join(&c, &.{ home, "actions", "psec.toml" }), "[actions]\nsec = \"echo leaked=${secret:token}\"\n");
+        const r = try c.run(&.{ "psec", "--run", ":sec" });
+        c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "leaked=") == null and
+            std.mem.indexOf(u8, r.err, "no longer resolves") != null, "an action naming ${secret:} is refused before it runs", r);
+        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "actions", "psec.toml" })) catch {};
+        _ = try c.run(&.{ "psec", "--remove" });
     }
 
     // --- read-only --resolve ------------------------------------------------------
@@ -3081,12 +2454,14 @@ pub fn main(init: std.process.Init) !void {
         try Io.Dir.cwd().deleteFile(io, guide);
         r = try c.run(&.{"--sync"});
         c.check(r.code == 0 and std.mem.indexOf(u8, readFileOr(&c, guide, ""), "# nix directory aliases - agent guide") != null, "--sync recreates a missing agent guide", r);
-        c.check(std.mem.indexOf(u8, readFileOr(&c, guide, ""), "nix --agent jobs") != null and
-            std.mem.indexOf(u8, readFileOr(&c, guide, ""), "# nix: uses=N") != null, "the generated guide teaches script handoffs", r);
-        if (c.windowsOnly("--sync installs the w wrapper and records its name")) {
+        if (c.windowsOnly("--sync drops a w wrapper an earlier sync installed")) {
             const manifest = join(&c, &.{ home, "wrappers.toml" });
-            c.check(proc.pathExists(io, join(&c, &.{ home, "bin", "w.exe" })) and
-                std.mem.indexOf(u8, readFileOr(&c, manifest, ""), "w = 'w'") != null, "--sync installs w.exe and records w in wrappers.toml", r);
+            const w_exe = join(&c, &.{ home, "bin", "w.exe" });
+            try writeFile(&c, w_exe, try Io.Dir.cwd().readFileAlloc(io, c.exe, arena, .unlimited));
+            try writeFile(&c, manifest, try std.mem.concat(arena, u8, &.{ readFileOr(&c, manifest, ""), "w = 'w'\n" }));
+            r = try c.run(&.{"--sync"});
+            c.check(r.code == 0 and !proc.pathExists(io, w_exe) and
+                std.mem.indexOf(u8, readFileOr(&c, manifest, ""), "w = 'w'") == null, "--sync removes w.exe and forgets w in wrappers.toml", r);
         }
     }
 
@@ -3195,194 +2570,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // --- context source bounds (issue #15) ---------------------------------------------
-    // Everything a source returns is kept: it lands in the arena, is written to
-    // contexts-cache.toml (rewritten whole on every put), and is exported into
-    // the environment of whatever runs next. Refused rather than truncated - a
-    // partially read answer can produce a path that looks right.
-    if (c.windowsOnly("context source bounds (.cmd fixtures)")) {
-        const pg = join(&c, &.{ root, "proj", "pg" });
-        util.mkdirAll(io, pg) catch {};
-        _ = try c.run(&.{ "pg", pg });
-        const scripts = join(&c, &.{ pg, ".nix", "scripts" });
-        util.mkdirAll(io, scripts) catch {};
-        try writeFile(&c, join(&c, &.{ pg, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "big"
-            \\run = "flood ${big}"
-            \\source-template = "/${who}"
-            \\
-        );
-
-        // A well-behaved source still works: the bound must not be so eager
-        // that it refuses the case the feature exists for.
-        try writeFile(&c, join(&c, &.{ scripts, "flood.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo who=fine
-            \\
-        );
-        _ = try c.trust(&.{ "pg", "big" });
-        var r = try c.run(&.{ "big:1@pg", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "fine") != null, "a small context answer is unaffected by the bounds", r);
-
-        // One oversized VALUE: refused, and the variable is named.
-        try writeFile(&c, join(&c, &.{ scripts, "flood.cmd" }), try std.fmt.allocPrint(arena,
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo who={s}
-            \\
-        , .{&@as([5000]u8, @splat('x'))}));
-        _ = try c.trust(&.{ "pg", "big" });
-        r = try c.run(&.{ "big:1@pg", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "who") != null and
-            std.mem.indexOf(u8, r.err, "limit") != null, "an oversized context value is refused, naming the variable", r);
-
-        // Too MANY variables: refused before any of them reach the environment.
-        var many: std.ArrayList(u8) = .empty;
-        try many.appendSlice(arena, "@echo off\r\n");
-        for (0..100) |i| try many.print(arena, ">>\"%NIX_CONTEXT_OUT%\" echo k{d}=v\r\n", .{i});
-        try writeFile(&c, join(&c, &.{ scripts, "flood.cmd" }), many.items);
-        _ = try c.trust(&.{ "pg", "big" });
-        r = try c.run(&.{ "big:1@pg", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "variables") != null and
-            std.mem.indexOf(u8, r.err, "limit") != null, "too many context variables is refused", r);
-
-        // A declared secret (#51). It is an ordinary variable everywhere except
-        // the two places a credential must not reach.
-        try writeFile(&c, join(&c, &.{ pg, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "vault"
-            \\run = "fetch ${vault}"
-            \\source-template = "/${who}"
-            \\cache = "1h"
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ scripts, "fetch.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo who=fine
-            \\>>"%NIX_CONTEXT_OUT%" echo secret:VAULT_TOKEN=s.abc123
-            \\
-        );
-        _ = try c.trust(&.{ "pg", "vault" });
-        r = try c.run(&.{ "vault:1@pg", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "fine") != null, "a secret variable does not disturb the path it helped resolve", r);
-
-        // The cache is plaintext, so a result carrying one is not written at
-        // all - caching the rest would hand back a result missing its token.
-        const cache_body = readFileOr(&c, join(&c, &.{ home, "contexts-cache.toml" }), "");
-        c.check(std.mem.indexOf(u8, cache_body, "s.abc123") == null and
-            std.mem.indexOf(u8, cache_body, "VAULT_TOKEN") == null, "a declared secret never reaches contexts-cache.toml", null);
-        // …and the refusal is stated, because the source asked for caching.
-        c.check(std.mem.indexOf(u8, r.err, "not cached") != null, "a source that asked for caching is told why it did not get it", r);
-
-        // It still reaches the child environment: withholding it there would
-        // break the case the marker exists to make safe.
-        util.mkdirAll(io, join(&c, &.{ pg, "fine" })) catch {};
-        r = if (proc.is_windows)
-            try c.run(&.{ "vault:1@pg", "--run", "cmd", "/c", "echo tok=%VAULT_TOKEN%" })
-        else
-            try c.run(&.{ "vault:1@pg", "--run", "sh", "-c", "echo tok=$VAULT_TOKEN" });
-        c.check(std.mem.indexOf(u8, r.out, "tok=s.abc123") != null, "a declared secret still reaches the command's environment", r);
-    }
-
-    // --- candidate menus (issue #19) ---------------------------------------------------
-    // A source that returns several blocks turns the segment into a menu. The
-    // picker itself is interactive and cannot be driven here; what these check
-    // is everything around it - that one block resolves directly,
-    // that several are offered and refused unattended, that an inline value
-    // never prompts, and that the list survives a cache round-trip.
-    if (c.windowsOnly("candidate menus (.cmd fixtures)")) {
-        const pm = join(&c, &.{ root, "proj", "pm" });
-        util.mkdirAll(io, pm) catch {};
-        _ = try c.run(&.{ "pm", pm });
-        const scripts = join(&c, &.{ pm, ".nix", "scripts" });
-        util.mkdirAll(io, scripts) catch {};
-        try writeFile(&c, join(&c, &.{ pm, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "ticket"
-            \\run = "tickets ${ticket}"
-            \\source-template = "/${client_name}/${task}"
-            \\cache = "10m"
-            \\
-        );
-        // With a value: answer that one. Without: offer the open tickets.
-        try writeFile(&c, join(&c, &.{ scripts, "tickets.cmd" }),
-            \\@echo off
-            \\if "%NIX_SEGMENT_VALUE%"=="" goto menu
-            \\>>"%NIX_CONTEXT_OUT%" echo task=%NIX_SEGMENT_VALUE%
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\goto done
-            \\:menu
-            \\>>"%NIX_CONTEXT_OUT%" echo _display=PROJ-123  Fix login flow
-            \\>>"%NIX_CONTEXT_OUT%" echo task=123
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\>>"%NIX_CONTEXT_OUT%" echo ---
-            \\>>"%NIX_CONTEXT_OUT%" echo _display=PROJ-140  Rate limiter
-            \\>>"%NIX_CONTEXT_OUT%" echo task=140
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=initech
-            \\:done
-            \\
-        );
-        _ = try c.trust(&.{ "pm", "ticket" });
-
-        // An inline value never prompts - it is the deterministic form, and the
-        // one agents are told to use.
-        var r = try c.run(&.{ "ticket:123@pm", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, trim(r.out), "acme") != null and
-            std.mem.indexOf(u8, trim(r.out), "123") != null, "an inline value resolves without a menu", r);
-
-        // Several candidates, nothing to answer with: rows on stdout, refusal on
-        // stderr, no path. The same show-and-refuse contract every picker has.
-        r = try c.run(&.{ "--no-prompt", "ticket@pm", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "PROJ-123  Fix login flow") != null and
-            std.mem.indexOf(u8, r.out, "PROJ-140  Rate limiter") != null, "several candidates print their rows", r);
-        c.check(std.mem.indexOf(u8, r.err, "picking one is interactive") != null and
-            std.mem.indexOf(u8, r.err, "ticket:<value>@<alias>") != null, "…and name the inline form as the way through", r);
-
-        // The LIST round-trips through the cache: two sections, both displays,
-        // read back in the order the source produced them.
-        const cache_body = readFileOr(&c, join(&c, &.{ home, "contexts-cache.toml" }), "");
-        // The second block lands in its own `<key>~1` section, which is what
-        // lets one write replace a whole result however many blocks it has.
-        c.check(std.mem.indexOf(u8, cache_body, "PROJ-123") != null and
-            std.mem.indexOf(u8, cache_body, "PROJ-140") != null and
-            std.mem.indexOf(u8, cache_body, "~1]") != null, "a candidate list is cached as one section per block", null);
-        r = try c.run(&.{ "--no-prompt", "ticket@pm", "--resolve" });
-        const first = std.mem.indexOf(u8, r.out, "PROJ-123  Fix login flow");
-        const second = std.mem.indexOf(u8, r.out, "PROJ-140  Rate limiter");
-        c.check(first != null and second != null and first.? < second.?, "the cached list replays in the source's order", r);
-
-        // One block resolves directly - the format is a superset.
-        try writeFile(&c, join(&c, &.{ scripts, "tickets.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo task=7
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=solo
-            \\
-        );
-        _ = try c.trust(&.{ "pm", "ticket" });
-        r = try c.run(&.{ "ticket@pm", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, trim(r.out), "solo") != null, "a single candidate resolves with no menu at all", r);
-
-        // A menu that declares a secret is not cached - the #19/#51 decision.
-        try writeFile(&c, join(&c, &.{ scripts, "tickets.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo task=1
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\>>"%NIX_CONTEXT_OUT%" echo secret:VAULT_TOKEN=s.menu
-            \\>>"%NIX_CONTEXT_OUT%" echo ---
-            \\>>"%NIX_CONTEXT_OUT%" echo task=2
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=initech
-            \\
-        );
-        _ = try c.trust(&.{ "pm", "ticket" });
-        r = try c.run(&.{ "--no-prompt", "ticket@pm", "--resolve" });
-        const after = readFileOr(&c, join(&c, &.{ home, "contexts-cache.toml" }), "");
-        c.check(std.mem.indexOf(u8, after, "s.menu") == null and
-            std.mem.indexOf(u8, after, "VAULT_TOKEN") == null, "a menu carrying a secret is not cached at all", r);
-    }
-
     // --- crossings (issue #38) ---------------------------------------------------------
     // The per-feature walk above proves each feature alone; this checks where
-    // actions, provenance, env and [bin] MEET, end to end. Own aliases, so nothing here depends on
+    // actions, provenance and [bin] MEET, end to end. Own aliases, so nothing here depends on
     // state an earlier section left behind.
     {
         const ka = join(&c, &.{ root, "proj", "ka" });
@@ -3393,58 +2583,18 @@ pub fn main(init: std.process.Init) !void {
         _ = try c.run(&.{ "kb", kb });
 
         const show = if (proc.is_windows)
-            "shown = \"echo who=[%WHO%] only=[%ONLY_KB%] amb=[%AMBIENT%]\""
+            "shown = \"echo shown-ran amb=[%AMBIENT%]\""
         else
-            "shown = \"echo who=[$WHO] only=[$ONLY_KB] amb=[$AMBIENT]\"";
+            "shown = \"echo shown-ran amb=[$AMBIENT]\"";
         try writeActions(&c, "ka", ka, try std.fmt.allocPrint(arena, "[actions]\n{s}\n", .{show}));
         try writeActions(&c, "kb", kb, try std.fmt.allocPrint(arena, "[actions]\n{s}\n", .{show}));
 
-        // Central layers (no trust gate on ~/.nix), one key shared and one that
-        // exists for kb alone - the leak, if there is one, is ONLY_KB surviving
-        // into ka's link.
-        try writeFile(&c, join(&c, &.{ home, "env", "ka.toml" }), "[env]\nWHO = \"ka\"\n");
-        try writeFile(&c, join(&c, &.{ home, "env", "kb.toml" }), "[env]\nWHO = \"kb\"\nONLY_KB = \"leaked\"\n");
-
-        // The ambient environment is the base a project's env.toml sits on:
-        // unrelated variables survive, and a name env.toml sets is overridden
-        // rather than merged.
+        // The ambient environment reaches a project action untouched.
         try c.env.put("AMBIENT", "from-shell");
-        try c.env.put("WHO", "from-shell");
         var r = try c.run(&.{ "kb", "--run", ":shown" });
         c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "amb=[from-shell]") != null, "an ambient variable reaches the command untouched", r);
-        c.check(std.mem.indexOf(u8, r.out, "who=[kb]") != null, "env.toml overrides an ambient variable of the same name", r);
 
-        // A context source's answer outranks static configuration, which is the
-        // documented order in aliasRunEnv (env.toml, then ctx_vars) and the
-        // reason the two injections are separate.
-        const kb_scripts = join(&c, &.{ kb, ".nix", "scripts" });
-        util.mkdirAll(io, kb_scripts) catch {};
-        if (proc.is_windows) {
-            try writeFile(&c, join(&c, &.{ kb_scripts, "whois.cmd" }),
-                \\@echo off
-                \\>>"%NIX_CONTEXT_OUT%" echo WHO=from-context
-                \\
-            );
-        } else {
-            try writeFile(&c, join(&c, &.{ kb_scripts, "whois.sh" }), "#!/bin/sh\necho WHO=from-context >>\"$NIX_CONTEXT_OUT\"\n");
-        }
-        try writeFile(&c, join(&c, &.{ kb, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "at"
-            \\run = "whois ${at}"
-            \\source-template = "/"
-            \\
-        );
-        _ = try c.trust(&.{ "kb", "at" });
-        r = try c.run(&.{ "at:x@kb", "--run", ":shown" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[from-context]") != null, "a context variable outranks env.toml for the same name", r);
-        // And it does not persist: the next run of the same alias, with no
-        // segment, is back to the configured value.
-        r = try c.run(&.{ "kb", "--run", ":shown" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[kb]") != null and
-            std.mem.indexOf(u8, r.out, "from-context") == null, "a context variable does not outlive the run that produced it", r);
         try c.env.put("AMBIENT", "");
-        try c.env.put("WHO", "");
 
         // Provenance under composition. Reaching a project INDIRECTLY must gate
         // exactly as reaching it directly does - the gate lives on the file, not
@@ -3455,7 +2605,7 @@ pub fn main(init: std.process.Init) !void {
         // one is unapproved.
         try writeFile(&c, join(&c, &.{ kb, ".nix", "actions.toml" }), try std.fmt.allocPrint(arena, "[actions]\n{s}\nextra = \"echo added-later\"\n", .{show}));
         r = try c.run(&.{ "kb", "--run", ":shown" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[kb]") != null, "a sibling action does not re-arm an approved one", r);
+        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "shown-ran") != null, "a sibling action does not re-arm an approved one", r);
         // The sibling itself arrived unapproved, and is gated on its own.
         r = try c.run(&.{ "kb", "--run", ":extra" });
         c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "added-later") == null and
@@ -3489,7 +2639,7 @@ pub fn main(init: std.process.Init) !void {
             const saved_exe = c.exe;
             c.exe = kbshow;
             r = try c.run(&.{});
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[kb]") != null, "an exported action runs as a bare global command", r);
+            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "shown-ran") != null, "an exported action runs as a bare global command", r);
             // Re-arm by editing the ACTION the export resolves through - a
             // comment elsewhere in the file is not this action's business, but
             // its own command line is. Otherwise `[bin]` would be a way to
@@ -3499,7 +2649,7 @@ pub fn main(init: std.process.Init) !void {
             c.exe = kbshow;
             r = try c.run(&.{});
             c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null and
-                std.mem.indexOf(u8, r.out, "who=[kb]") == null, "an edited project re-arms the gate behind its [bin] export", r);
+                std.mem.indexOf(u8, r.out, "shown-ran") == null, "an edited project re-arms the gate behind its [bin] export", r);
             c.exe = saved_exe;
             _ = try c.trust(&.{"kb"});
         } else {
@@ -3508,638 +2658,6 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // Leave nothing behind: --doctor below reports on the whole store.
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "ka.toml" })) catch {};
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "kb.toml" })) catch {};
-    }
-
-    // --- private paste hooks ---------------------------------------------------------
-    if (c.windowsOnly("paste hooks use Windows script fixtures and Job Objects")) {
-        const target = join(&c, &.{ root, "paste-target" });
-        const hooks_file = join(&c, &.{ home, "hooks.toml" });
-        const hook_dir = join(&c, &.{ home, "hooks" });
-        const hook_file = join(&c, &.{ hook_dir, "namer.cmd" });
-        const hook_temp = join(&c, &.{ root, "hook-temp" });
-        const old_temp = if (c.env.get("TEMP")) |v| try arena.dupe(u8, v) else null;
-        try util.mkdirAll(io, target);
-        try util.mkdirAll(io, hook_dir);
-        try util.mkdirAll(io, hook_temp);
-        try c.env.put("TEMP", hook_temp);
-        defer {
-            if (old_temp) |v| {
-                c.env.put("TEMP", v) catch {};
-            } else {
-                _ = c.env.orderedRemove("TEMP");
-            }
-        }
-        _ = try c.run(&.{ "ph", target });
-        const body = "first\r\nsecond\r\n";
-        var r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedDefault(&c, r, target, body), "text paste without hooks.toml keeps the timestamped md save", r);
-        r = try c.run(&.{"--doctor"});
-        const none_section = pasteDoctorSection(r.out);
-        c.check(std.mem.count(u8, none_section, "\n") == 1 and
-            std.mem.indexOf(u8, none_section, "none configured") != null, "doctor reports one info row without hooks.toml", r);
-
-        const cfg =
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\[paste]
-            \\ph = 'namer'
-        ;
-        try writeFile(&c, hooks_file, cfg);
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"name":"logs/app.log"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "logs", "app.log" }), body), "hook names a nested output and preserves CRLF bytes", r);
-        c.check(try hookStageEmpty(&c, hook_temp), "staging is removed after hook success", null);
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "logs", "app-1.log" }), body), "a repeated hook name uses uniquePath once", r);
-        c.check(std.mem.indexOfScalar(u8, trim(r.out), '/') == null and
-            std.mem.indexOfScalar(u8, trim(readFileOr(&c, clip, "")), '/') == null, "nested hook name prints and copies a host-separator path after suffixing", r);
-
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"name":"notes/draft"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "notes", "draft.md" }), body), "hook name without an extension gains md", r);
-
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"decline"}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedDefault(&c, r, target, body) and r.err.len == 0, "decline saves the default without a warning", r);
-
-        const failures = [_][]const u8{
-            "@echo off\r\nexit /b 7\r\n",
-            "@echo off\r\n> \"%NIX_HOOK_RESULT%\" echo bad-json\r\n",
-            "@echo off\r\n> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"ok\",\"outputs\":[{},{}]}\r\n",
-            "@echo off\r\n> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"ok\",\"outputs\":[{\"name\":\"../x\"}]}\r\n",
-            "@echo off\r\n> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"ok\",\"outputs\":[{\"name\":\"x\",\"extra\":\"y\"}]}\r\n",
-        };
-        const failure_labels = [_][]const u8{
-            "nonzero hook exit",    "invalid result JSON", "two outputs",
-            "escaping output name", "unknown result key",
-        };
-        for (failures, failure_labels) |script, label| {
-            try writeFile(&c, hook_file, script);
-            r = try hookPaste(&c, clip, body, null);
-            c.check(hookSavedDefault(&c, r, target, body) and
-                std.mem.count(u8, r.err, "paste hook \"namer\" failed:") == 1, label, r);
-        }
-        c.check(try hookStageEmpty(&c, hook_temp), "staging is removed after hook failures", null);
-
-        const marker = join(&c, &.{ hook_temp, "marker.txt" });
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\> "%TEMP%\marker.txt" echo ran
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"decline"}
-            \\
-        );
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\[paste]
-            \\"*" = 'namer'
-            \\ph = 'off'
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedDefault(&c, r, target, body) and !proc.pathExists(io, marker), "alias off overrides the fallback hook", r);
-
-        try writeFile(&c, hooks_file, cfg);
-        Io.Dir.cwd().deleteFile(io, marker) catch {};
-        r = try hookPaste(&c, clip, body, "typed.md");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "typed.md" }), body) and
-            proc.pathExists(io, marker), "typed paste name runs the hook", r);
-        r = try hookPaste(&c, clip, body, "drafts/today");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "drafts", "today.md" }), body), "typed nested name saves under its subdirectory", r);
-        r = try hookPaste(&c, clip, body, "drafts/today");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "drafts", "today-1.md" }), body) and
-            std.mem.indexOfScalar(u8, trim(r.out), '/') == null and
-            std.mem.indexOfScalar(u8, trim(readFileOr(&c, clip, "")), '/') == null, "typed nested name prints and copies a host-separator path after suffixing", r);
-
-        const request_copy = join(&c, &.{ hook_temp, "hook-request.json" });
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\copy /y "%NIX_HOOK_REQUEST%" "%TEMP%\hook-request.json" >nul
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"decline"}
-            \\
-        );
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\sample_lines = 1
-            \\[paste]
-            \\ph = 'namer'
-        );
-        const request_input = "first\nsecond";
-        r = try hookPaste(&c, clip, request_input, null);
-        const request_raw = readFileOr(&c, request_copy, "");
-        const request: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, arena, request_raw, .{}) catch null;
-        const request_ok = if (request) |v| blk: {
-            if (v != .object) break :blk false;
-            const a = v.object.get("alias") orelse break :blk false;
-            const kind = v.object.get("kind") orelse break :blk false;
-            const name = v.object.get("default_name") orelse break :blk false;
-            const sample = v.object.get("sample") orelse break :blk false;
-            const truncated = v.object.get("truncated") orelse break :blk false;
-            const lines = v.object.get("lines") orelse break :blk false;
-            const bytes = v.object.get("bytes") orelse break :blk false;
-            break :blk a == .string and std.mem.eql(u8, a.string, "ph") and
-                kind == .string and std.mem.eql(u8, kind.string, "text") and
-                name == .string and std.mem.endsWith(u8, name.string, ".md") and
-                sample == .string and std.mem.eql(u8, sample.string, "first\n") and
-                truncated == .bool and truncated.bool and lines == .integer and lines.integer == 2 and
-                bytes == .integer and bytes.integer == request_input.len;
-        } else false;
-        c.check(hookSavedDefault(&c, r, target, request_input) and request_ok, "request JSON carries alias, kind, default name, byte and sample fields", r);
-
-        const late_script = join(&c, &.{ hook_temp, "late.cmd" });
-        const late_marker = join(&c, &.{ hook_temp, "late.txt" });
-        try writeFile(&c, late_script,
-            \\@echo off
-            \\ping -n 4 127.0.0.1 >nul
-            \\> "%TEMP%\late.txt" echo late
-            \\
-        );
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\start "" /b cmd /d /c call "%TEMP%\late.cmd"
-            \\ping -n 6 127.0.0.1 >nul
-            \\
-        );
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\timeout = 1
-            \\[paste]
-            \\ph = 'namer'
-        );
-        const started = Io.Clock.awake.now(io).nanoseconds;
-        r = try hookPaste(&c, clip, body, null);
-        const elapsed = Io.Clock.awake.now(io).nanoseconds - started;
-        c.check(hookSavedDefault(&c, r, target, body) and elapsed < 4 * std.time.ns_per_s and
-            std.mem.count(u8, r.err, "paste hook \"namer\" failed:") == 1, "timeout returns promptly and uses the default save", r);
-        Io.sleep(io, .{ .nanoseconds = 4 * std.time.ns_per_s }, .awake) catch {};
-        c.check(!proc.pathExists(io, late_marker) and try hookStageEmpty(&c, hook_temp), "timeout kills descendants and removes staging", null);
-
-        const untrusted = join(&c, &.{ target, "untrusted.cmd" });
-        try writeFile(&c, untrusted,
-            \\@echo off
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"decline"}
-            \\
-        );
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = 'ph:untrusted.cmd'
-            \\[paste]
-            \\ph = 'namer'
-        );
-        try c.env.put("NIX_E2E_TTY", "0");
-        r = try hookPaste(&c, clip, body, null);
-        try c.env.put("NIX_E2E_TTY", "1");
-        c.check(hookSavedDefault(&c, r, target, body) and
-            std.mem.indexOf(u8, r.err, "--trust ph") != null and
-            std.mem.count(u8, r.err, "paste hook \"namer\" failed:") == 1, "an unapproved hook outside home refuses without a console", r);
-
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\set "arg=%~1"
-            \\> "%TEMP%\hook-args.txt" set arg
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"decline"}
-            \\
-        );
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\args = ['hello & %TEMP%']
-            \\[paste]
-            \\ph = 'namer'
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedDefault(&c, r, target, body) and
-            std.mem.eql(u8, trim(readFileOr(&c, join(&c, &.{ hook_temp, "hook-args.txt" }), "")), "arg=hello & %TEMP%"), "cmd hook receives one argument with space, ampersand and percent unchanged", r);
-
-        const ps1 = join(&c, &.{ hook_dir, "namer.ps1" });
-        try writeFile(&c, ps1,
-            \\[System.IO.File]::WriteAllText($env:NIX_HOOK_RESULT, '{"version":1,"status":"ok","outputs":[{"name":"from-ps1.json"}]}')
-            \\
-        );
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.ps1'
-            \\[paste]
-            \\ph = 'namer'
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "from-ps1.json" }), body), "ps1 hook launches through PowerShell and names JSON", r);
-
-        const replacement = "replacement\r\nraw:\xe9\r\n";
-        try writeFile(&c, join(&c, &.{ hook_temp, "replacement.dat" }), replacement);
-        try writeFile(&c, hooks_file, cfg);
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\copy /b "%TEMP%\replacement.dat" out.txt >nul
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"file":"out.txt"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedDefault(&c, r, target, replacement), "hook file replaces text with exact CRLF and raw bytes", r);
-
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\copy /b "%TEMP%\replacement.dat" out.txt >nul
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"name":"both.bin","file":"out.txt"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "both.bin" }), replacement), "hook file and name both apply", r);
-
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\type nul > out.txt
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"name":"empty.bin","file":"out.txt"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        const empty_path = join(&c, &.{ target, "empty.bin" });
-        c.check(hookSavedAt(&c, r, empty_path, "") and proc.pathExists(io, empty_path), "zero-byte hook output is saved as an empty file", r);
-
-        for ([_][]const u8{ "missing.txt", "input.txt", "INPUT.TXT", "sub\\x", "outdir" }) |file_name| {
-            const result_json = try std.json.Stringify.valueAlloc(arena, .{ .version = 1, .status = "ok", .outputs = .{.{ .file = file_name }} }, .{});
-            const script = try std.mem.concat(arena, u8, &.{ "@echo off\r\n", if (std.mem.eql(u8, file_name, "outdir")) "mkdir outdir\r\n" else "", "> \"%NIX_HOOK_RESULT%\" echo ", result_json, "\r\n" });
-            try writeFile(&c, hook_file, script);
-            r = try hookPaste(&c, clip, body, null);
-            const label = try std.fmt.allocPrint(arena, "invalid hook file {s} falls back with clipboard bytes", .{file_name});
-            c.check(hookSavedDefault(&c, r, target, body) and
-                std.mem.count(u8, r.err, "paste hook \"namer\" failed:") == 1, label, r);
-        }
-
-        const size_cfg =
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\max_output_mb = 1
-            \\[paste]
-            \\ph = 'namer'
-        ;
-        try writeFile(&c, hooks_file, size_cfg);
-        const large = try arena.alloc(u8, 1048577);
-        @memset(large, 'A');
-        large[1048576] = 'B';
-        try writeFile(&c, join(&c, &.{ hook_temp, "one-mib.dat" }), large[0..1048576]);
-        try writeFile(&c, join(&c, &.{ hook_temp, "over-mib.dat" }), large);
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\copy /b "%TEMP%\one-mib.dat" out.txt >nul
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"name":"size-ok.bin","file":"out.txt"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "size-ok.bin" }), large[0..1048576]), "hook output at max_output_mb saves exactly", r);
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\copy /b "%TEMP%\over-mib.dat" out.txt >nul
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"name":"size-too-big.bin","file":"out.txt"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        c.check(hookSavedDefault(&c, r, target, body) and
-            std.mem.count(u8, r.err, "paste hook \"namer\" failed:") == 1 and
-            !proc.pathExists(io, join(&c, &.{ target, "size-too-big.bin" })), "hook output above max_output_mb falls back without partial save", r);
-
-        const abort_target = join(&c, &.{ root, "abort-target" });
-        try util.mkdirAll(io, abort_target);
-        const abort_registration = try c.run(&.{ "phabort", abort_target });
-        c.check(abort_registration.code == 0, "abort fixture registers its empty target", abort_registration);
-        const notify_marker = join(&c, &.{ hook_temp, "on-paste-marker.txt" });
-        try writeFile(&c, join(&c, &.{ home, "config.toml" }), "[notify]\non_paste = \"cmd /d /c echo fired>%TEMP%\\on-paste-marker.txt\"\n");
-        const abort_cfg =
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\on_failure = 'abort'
-            \\[paste]
-            \\phabort = 'namer'
-        ;
-        try writeFile(&c, hooks_file, abort_cfg);
-        try writeFile(&c, hook_file, "@echo off\r\nexit /b 7\r\n");
-        r = try hookPasteAlias(&c, "phabort", clip, body, null);
-        c.check(try hookAborted(&c, r, abort_target, clip, body, notify_marker, hook_temp), "abort on nonzero exit leaves destination, clipboard, and notifier untouched", r);
-
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\timeout = 1
-            \\on_failure = 'abort'
-            \\[paste]
-            \\phabort = 'namer'
-        );
-        try writeFile(&c, hook_file, "@echo off\r\nping -n 4 127.0.0.1 >nul\r\n");
-        r = try hookPasteAlias(&c, "phabort", clip, body, null);
-        c.check(try hookAborted(&c, r, abort_target, clip, body, notify_marker, hook_temp), "abort on timeout saves nothing", r);
-
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\unknown = 1
-            \\on_failure = 'abort'
-            \\run = '.nix:hooks/namer.cmd'
-            \\[paste]
-            \\phabort = 'namer'
-        );
-        r = try hookPasteAlias(&c, "phabort", clip, body, null);
-        c.check(try hookAborted(&c, r, abort_target, clip, body, notify_marker, hook_temp), "abort policy applies before an unknown hook key", r);
-
-        try writeFile(&c, hooks_file,
-            \\[hook.namer]
-            \\run = '.nix:hooks/namer.cmd'
-            \\on_failure = 'maybe'
-            \\[paste]
-            \\phabort = 'namer'
-        );
-        r = try hookPasteAlias(&c, "phabort", clip, body, null);
-        c.check(try hookAborted(&c, r, abort_target, clip, body, notify_marker, hook_temp), "unreadable failure policy aborts", r);
-
-        try writeFile(&c, hooks_file, abort_cfg);
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"decline"}
-            \\
-        );
-        r = try hookPasteAlias(&c, "phabort", clip, body, null);
-        c.check(hookSavedDefault(&c, r, abort_target, body) and r.err.len == 0 and
-            proc.pathExists(io, notify_marker), "decline under abort policy saves clipboard text and fires on_paste", r);
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "config.toml" })) catch {};
-
-        try writeFile(&c, hooks_file, cfg);
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\copy /y "%NIX_HOOK_REQUEST%" "%TEMP%\hook-request.json" >nul
-            \\copy /b "%TEMP%\replacement.dat" out.txt >nul
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"name":"other.md","file":"out.txt"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, "x.md");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "x.md" }), replacement) and
-            !proc.pathExists(io, join(&c, &.{ target, "other.md" })), "typed name wins over hook name while file content applies", r);
-        const typed_raw = readFileOr(&c, request_copy, "");
-        const typed_request: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, arena, typed_raw, .{}) catch null;
-        const typed_ok = if (typed_request) |v| blk: {
-            if (v != .object) break :blk false;
-            const value = v.object.get("typed_name") orelse break :blk false;
-            break :blk value == .string and std.mem.eql(u8, value.string, "x.md");
-        } else false;
-        c.check(typed_ok, "hook request includes trimmed typed_name", r);
-
-        try writeFile(&c, hook_file, "@echo off\r\nexit /b 7\r\n");
-        r = try hookPaste(&c, clip, body, "fallback.md");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ target, "fallback.md" }), body) and
-            std.mem.count(u8, r.err, "paste hook \"namer\" failed:") == 1, "typed name survives a fallback failure", r);
-
-        const link_marker = join(&c, &.{ hook_temp, "link-created.txt" });
-        try writeFile(&c, join(&c, &.{ hook_temp, "outside.dat" }), "outside");
-        try writeFile(&c, hook_file,
-            \\@echo off
-            \\mklink out.txt "%TEMP%\outside.dat" >nul 2>nul
-            \\if not errorlevel 1 > "%TEMP%\link-created.txt" echo yes
-            \\> "%NIX_HOOK_RESULT%" echo {"version":1,"status":"ok","outputs":[{"file":"out.txt"}]}
-            \\
-        );
-        r = try hookPaste(&c, clip, body, null);
-        if (proc.pathExists(io, link_marker)) {
-            c.check(hookSavedDefault(&c, r, target, body) and
-                std.mem.count(u8, r.err, "paste hook \"namer\" failed:") == 1, "hook output symlink outside staging falls back", r);
-        } else {
-            c.platform_skips += 1;
-            std.debug.print("skip hook output symlink outside staging (mklink refused)\n", .{});
-        }
-        c.check(try hookStageEmpty(&c, hook_temp), "staging is removed after file, abort and typed-name hooks", null);
-
-        const work_target = join(&c, &.{ root, "hook-work" });
-        const logs_target = join(&c, &.{ work_target, "logs" });
-        const two_target = join(&c, &.{ logs_target, "a" });
-        const tmp_target = join(&c, &.{ work_target, "tmp" });
-        for ([_][]const u8{ work_target, logs_target, two_target, tmp_target }) |dir| try util.mkdirAll(io, dir);
-        const work_registration = try c.run(&.{ "work", work_target });
-        c.check(work_registration.code == 0, "segment hook fixture registers work", work_registration);
-        try writeFile(&c, join(&c, &.{ home, "segments", "work.toml" }),
-            \\[[contexts]]
-            \\segment = "logs"
-            \\source-template = "/logs"
-            \\[[contexts]]
-            \\segment = "a"
-            \\source-template = "/a"
-            \\[[contexts]]
-            \\segment = "tmp"
-            \\source-template = "/tmp"
-            \\
-        );
-        const chain_file = join(&c, &.{ hook_dir, "chain.cmd" });
-        const plain_file = join(&c, &.{ hook_dir, "plain.cmd" });
-        const star_file = join(&c, &.{ hook_dir, "star.cmd" });
-        const two_file = join(&c, &.{ hook_dir, "two.cmd" });
-        const chain_marker = join(&c, &.{ hook_temp, "h3-chain.txt" });
-        const plain_marker = join(&c, &.{ hook_temp, "h3-plain.txt" });
-        const star_marker = join(&c, &.{ hook_temp, "h3-star.txt" });
-        const two_marker = join(&c, &.{ hook_temp, "h3-two.txt" });
-        const chain_request = join(&c, &.{ hook_temp, "h3-request.json" });
-        const chain_start = "@echo off\r\n> \"%TEMP%\\h3-chain.txt\" echo ran\r\n";
-        try writeFile(&c, chain_file, chain_start ++
-            "copy /y \"%NIX_HOOK_REQUEST%\" \"%TEMP%\\h3-request.json\" >nul\r\n" ++
-            "> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"decline\"}\r\n");
-        try writeFile(&c, plain_file, "@echo off\r\n> \"%TEMP%\\h3-plain.txt\" echo ran\r\n> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"decline\"}\r\n");
-        try writeFile(&c, star_file, "@echo off\r\n> \"%TEMP%\\h3-star.txt\" echo ran\r\n> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"decline\"}\r\n");
-        try writeFile(&c, two_file, "@echo off\r\n> \"%TEMP%\\h3-two.txt\" echo ran\r\n> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"decline\"}\r\n");
-        const other_hooks =
-            \\[hook.plain]
-            \\run = '.nix:hooks/plain.cmd'
-            \\[hook.star]
-            \\run = '.nix:hooks/star.cmd'
-            \\[hook.two]
-            \\run = '.nix:hooks/two.cmd'
-            \\
-        ;
-        const chain_hooks = try std.mem.concat(arena, u8, &.{ "[hook.chain]\nrun = '.nix:hooks/chain.cmd'\n", other_hooks });
-        const chain_paste = "[paste]\n\"logs@work\" = 'chain'\nwork = 'plain'\n\"*\" = 'star'\n";
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{ chain_hooks, chain_paste }));
-        r = try hookPasteAlias(&c, "logs@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, logs_target, body) and proc.pathExists(io, chain_marker) and
-            !proc.pathExists(io, plain_marker) and !proc.pathExists(io, star_marker), "chain key wins over alias and wildcard", r);
-        c.check(hookRequestHas(&c, chain_request, "logs@work", "logs@work"), "request carries the exact segment alias and hook key", r);
-
-        Io.Dir.cwd().deleteFile(io, chain_marker) catch {};
-        r = try hookPasteAlias(&c, "logs:2026@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, logs_target, body) and proc.pathExists(io, chain_marker) and
-            !proc.pathExists(io, plain_marker) and !proc.pathExists(io, star_marker) and
-            hookRequestHas(&c, chain_request, "logs:2026@work", "logs@work"), "segment value is dropped for selection and retained in the request", r);
-
-        Io.Dir.cwd().deleteFile(io, chain_marker) catch {};
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{
-            chain_hooks,
-            "[paste]\n\"a@logs@work\" = 'two'\n\"logs@work\" = 'chain'\nwork = 'plain'\n\"*\" = 'star'\n",
-        }));
-        r = try hookPasteAlias(&c, "a@logs@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, two_target, body) and proc.pathExists(io, two_marker) and
-            !proc.pathExists(io, chain_marker) and !proc.pathExists(io, plain_marker), "the full two-segment chain wins without matching a suffix chain", r);
-
-        Io.Dir.cwd().deleteFile(io, two_marker) catch {};
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{
-            chain_hooks,
-            "[paste]\n\"tmp@work\" = 'off'\nwork = 'plain'\n\"*\" = 'star'\n",
-        }));
-        r = try hookPasteAlias(&c, "tmp@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, tmp_target, body) and !proc.pathExists(io, chain_marker) and
-            !proc.pathExists(io, plain_marker) and !proc.pathExists(io, star_marker), "off at the chain key prevents hook fallthrough", r);
-
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{ chain_hooks, "[paste]\nwork = 'plain'\n\"*\" = 'star'\n" }));
-        r = try hookPasteAlias(&c, "logs@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, logs_target, body) and proc.pathExists(io, plain_marker) and
-            !proc.pathExists(io, chain_marker) and !proc.pathExists(io, star_marker), "a missing chain key selects the plain alias", r);
-
-        Io.Dir.cwd().deleteFile(io, plain_marker) catch {};
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{ chain_hooks, chain_paste }));
-        try writeFile(&c, chain_file, chain_start ++
-            "> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"ok\",\"outputs\":[{\"name\":\"forced.log\",\"enforce\":true}]}\r\n");
-        r = try hookPasteAlias(&c, "logs@work", clip, body, "typed-h3.md");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ logs_target, "forced.log" }), body) and
-            !proc.pathExists(io, join(&c, &.{ logs_target, "typed-h3.md" })), "enforce true replaces a typed paste name", r);
-
-        try writeFile(&c, chain_file, chain_start ++
-            "> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"ok\",\"outputs\":[{\"name\":\"ignored.log\",\"enforce\":false}]}\r\n");
-        r = try hookPasteAlias(&c, "logs@work", clip, body, "typed-false.md");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ logs_target, "typed-false.md" }), body) and
-            !proc.pathExists(io, join(&c, &.{ logs_target, "ignored.log" })), "enforce false keeps the typed paste name", r);
-
-        try writeFile(&c, chain_file, chain_start ++
-            "> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"ok\",\"outputs\":[{\"enforce\":true}]}\r\n");
-        r = try hookPasteAlias(&c, "logs@work", clip, body, "typed-fallback.md");
-        c.check(hookSavedAt(&c, r, join(&c, &.{ logs_target, "typed-fallback.md" }), body) and
-            std.mem.count(u8, r.err, "paste hook \"chain\" failed: enforce without a name") == 1 and
-            std.mem.count(u8, r.err, "\n") == 1 and !proc.pathExists(io, plain_marker) and !proc.pathExists(io, star_marker), "missing enforced name falls back once without another hook", r);
-
-        const abort_chain_hooks = try std.mem.concat(arena, u8, &.{
-            "[hook.chain]\nrun = '.nix:hooks/chain.cmd'\non_failure = 'abort'\n", other_hooks,
-        });
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{ abort_chain_hooks, chain_paste }));
-        r = try hookPasteAlias(&c, "logs@work", clip, body, "typed-abort.md");
-        c.check(r.code == 1 and trim(r.out).len == 0 and
-            !proc.pathExists(io, join(&c, &.{ logs_target, "typed-abort.md" })) and
-            std.mem.count(u8, r.err, "paste hook \"chain\" failed: enforce without a name") == 1 and
-            std.mem.count(u8, r.err, "\n") == 1 and !proc.pathExists(io, plain_marker) and !proc.pathExists(io, star_marker), "missing enforced name aborts without a save or another hook", r);
-
-        try writeFile(&c, chain_file, chain_start ++
-            "copy /y \"%NIX_HOOK_REQUEST%\" \"%TEMP%\\h3-request.json\" >nul\r\n" ++
-            "> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"decline\"}\r\n");
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{
-            chain_hooks,
-            "[paste]\n\"LOGS@Work\" = 'chain'\nwork = 'plain'\n\"*\" = 'star'\n",
-        }));
-        r = try hookPasteAlias(&c, "logs@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, logs_target, body) and
-            hookRequestHas(&c, chain_request, "logs@work", "LOGS@Work"), "request hook key preserves config spelling after folded matching", r);
-
-        try writeFile(&c, chain_file, chain_start ++
-            "copy /b \"%TEMP%\\replacement.dat\" out.txt >nul\r\n" ++
-            "> \"%NIX_HOOK_RESULT%\" echo {\"version\":1,\"status\":\"ok\",\"outputs\":[{\"file\":\"out.txt\",\"enforce\":true}]}\r\n");
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{ chain_hooks, chain_paste }));
-        r = try hookPasteAlias(&c, "logs@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, logs_target, replacement), "enforce without a typed name accepts a file and the default name", r);
-
-        Io.Dir.cwd().deleteFile(io, chain_marker) catch {};
-        try writeFile(&c, hooks_file, try std.mem.concat(arena, u8, &.{
-            chain_hooks,
-            "[paste]\n\"logs:2026@work\" = 'chain'\nwork = 'plain'\n",
-        }));
-        r = try hookPasteAlias(&c, "logs@work", clip, body, null);
-        c.check(hookSavedDefault(&c, r, logs_target, body) and !proc.pathExists(io, chain_marker) and
-            !proc.pathExists(io, plain_marker) and
-            std.mem.count(u8, r.err, "paste hook \"hooks.toml\" failed: bad [paste] key") == 1, "invalid segment key falls back with the hooks.toml label", r);
-        c.check(try hookStageEmpty(&c, hook_temp), "staging is removed after segment-key hooks", null);
-
-        try writeFile(&c, hooks_file, "[paste\nph = 'valid'\n");
-        r = try c.run(&.{"--doctor"});
-        const syntax_section = pasteDoctorSection(r.out);
-        c.check(r.code == 1 and std.mem.count(u8, syntax_section, "[fail]") == 1 and
-            std.mem.indexOf(u8, syntax_section, "syntax error") != null and
-            std.mem.indexOf(u8, syntax_section, "[ ok ]") == null, "doctor stops the paste section after one syntax error", r);
-
-        const external = join(&c, &.{ root, "h4-external" });
-        try util.mkdirAll(io, external);
-        const external_registration = try c.run(&.{ "h4external", external });
-        c.check(external_registration.code == 0, "doctor fixture registers an external hook alias", external_registration);
-        const doctor_marker = join(&c, &.{ hook_temp, "h4-doctor-launched.txt" });
-        try writeFile(&c, join(&c, &.{ external, "check.cmd" }), "@echo off\r\n> \"%TEMP%\\h4-doctor-launched.txt\" echo ran\r\n");
-        try writeFile(&c, hooks_file,
-            \\[paste]
-            \\ph = 'valid'
-            \\PH = 'valid'
-            \\"bad@" = 'valid'
-            \\skip = 'off'
-            \\absent = 'missing'
-            \\broken = 'invalid'
-            \\missingfile = 'gone'
-            \\outside = 'unapproved'
-            \\[hook.valid]
-            \\run = '.nix:hooks/namer.cmd'
-            \\[hook.invalid]
-            \\run = '.nix:hooks/namer.cmd'
-            \\sample_lines = 0
-            \\[hook.gone]
-            \\run = '.nix:hooks/absent-h4.cmd'
-            \\[hook.unapproved]
-            \\run = 'h4external:check.cmd'
-            \\[hook.unused]
-            \\run = '.nix:hooks/namer.cmd'
-        );
-        r = try c.run(&.{"--doctor"});
-        const mixed_section = pasteDoctorSection(r.out);
-        c.check(r.code == 1 and orderedFragments(mixed_section, &.{
-            "[ ok ] ph -> valid",
-            "[fail] PH",
-            "[fail] \"bad@\"",
-            "[ ok ] skip -> off",
-            "[fail] absent -> missing",
-            "[fail] broken -> invalid",
-            "[fail] missingfile -> gone",
-            "[ ok ] outside -> unapproved",
-            "[ ok ] hook.valid",
-            "[fail] hook.invalid",
-            "[fail] hook.gone",
-            "[warn] hook.unapproved",
-            "[ ok ] hook.unused",
-            "[note] hook.unused",
-        }) and std.mem.indexOf(u8, mixed_section, "duplicate [paste] key") != null and
-            std.mem.indexOf(u8, mixed_section, "bad [paste] key") != null and
-            std.mem.indexOf(u8, mixed_section, "no [hook.missing]") != null and
-            std.mem.indexOf(u8, mixed_section, "needs `nix --trust h4external`") != null and
-            !proc.pathExists(io, doctor_marker), "doctor reports independent paste mappings and hooks in file order without launching", r);
-        r = try c.run(&.{ "--doctor", "-q" });
-        const quiet_section = pasteDoctorSection(r.out);
-        c.check(r.code == 1 and std.mem.indexOf(u8, quiet_section, "[fail]") != null and
-            std.mem.indexOf(u8, quiet_section, "[warn]") != null and
-            std.mem.indexOf(u8, quiet_section, "[ ok ]") == null and
-            std.mem.indexOf(u8, quiet_section, "[note]") == null, "doctor quiet keeps only paste failures and warnings", r);
-        r = try c.run(&.{ "--doctor", "--json" });
-        const doctor_json: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, arena, r.out, .{}) catch null;
-        const has_paste_section = if (doctor_json) |value| blk: {
-            if (value != .object) break :blk false;
-            const sections = value.object.get("sections") orelse break :blk false;
-            if (sections != .array) break :blk false;
-            for (sections.array.items) |section| {
-                if (section != .object) continue;
-                const name = section.object.get("name") orelse continue;
-                const rows = section.object.get("rows") orelse continue;
-                if (name == .string and std.mem.eql(u8, name.string, "Paste hooks  (~/.nix/hooks.toml)") and
-                    rows == .array and rows.array.items.len == 14) break :blk true;
-            }
-            break :blk false;
-        } else false;
-        c.check(r.code == 1 and has_paste_section, "doctor JSON carries the paste hooks section and rows", r);
-        Io.Dir.cwd().deleteFile(io, hooks_file) catch {};
     }
 
     // --- doctor: full, quiet, json -----------------------------------------------------

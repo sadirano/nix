@@ -14,13 +14,10 @@ const picker = @import("picker.zig");
 const bin_exports = @import("bin_exports.zig");
 const util = @import("util.zig");
 const provenance = @import("provenance.zig");
-const context = @import("context.zig");
-const env_zig = @import("env.zig");
+const trust = @import("trust.zig");
 const run_zig = @import("run.zig");
 const compose = @import("compose.zig");
 const actions = @import("actions.zig");
-const jobs = @import("jobs.zig");
-const hook = @import("hook.zig");
 
 // Version baked by build.zig (git describe).
 const build_version = @import("build_options").version;
@@ -189,117 +186,6 @@ fn pathContains(app: *App, dir: []const u8) bool {
         if (same) return true;
     }
     return false;
-}
-
-fn pasteHooks(d: *Doc) !void {
-    const app = d.app;
-    const arena = app.arena;
-    try d.section("Paste hooks  (~/.nix/hooks.toml)");
-    const path = try std.fs.path.join(arena, &.{ app.home, "hooks.toml" });
-    const data = Io.Dir.cwd().readFileAlloc(app.io, path, arena, .unlimited) catch |e| {
-        if (e == error.FileNotFound) {
-            try d.row(.info, "hooks.toml", "none configured");
-        } else try d.row(.fail, "hooks.toml", hook.errorText(e));
-        return;
-    };
-    const sections = hook.parseSections(arena, data) catch |e| {
-        try d.row(.fail, "hooks.toml", hook.errorText(e));
-        return;
-    };
-
-    var seen: std.ArrayList([]const u8) = .empty;
-    var referenced: std.ArrayList([]const u8) = .empty;
-    for (sections) |section| {
-        if (!eql(section.name, "paste")) continue;
-        for (section.pairs.items) |pair| {
-            // The key is registered before its value is checked, so a later
-            // duplicate of an entry with a bad value is still caught.
-            const key = hook.pasteKey(arena, pair) catch |e| {
-                try d.row(.fail, pair.key, hook.errorText(e));
-                continue;
-            };
-            var duplicate = false;
-            for (seen.items) |prior| if (std.ascii.eqlIgnoreCase(prior, key)) {
-                duplicate = true;
-                break;
-            };
-            if (duplicate) {
-                try d.row(.fail, key, hook.errorText(error.DuplicatePasteKey));
-                continue;
-            }
-            try seen.append(arena, key);
-            const entry = hook.validatePasteEntry(arena, pair) catch |e| {
-                try d.row(.fail, key, hook.errorText(e));
-                continue;
-            };
-            const label = try std.fmt.allocPrint(arena, "{s} -> {s}", .{ entry.key, entry.hook_name });
-            if (eql(entry.hook_name, "off")) {
-                try d.row(.ok, label, "");
-                continue;
-            }
-            if (entry.hook_name.len == 0) {
-                try d.row(.fail, label, hook.errorText(error.BadHookName));
-                continue;
-            }
-            try referenced.append(arena, entry.hook_name);
-            const table_name = try std.fmt.allocPrint(arena, "hook.{s}", .{entry.hook_name});
-            var exists = false;
-            for (sections) |candidate| if (eql(candidate.name, table_name)) {
-                exists = true;
-                break;
-            };
-            if (!exists) {
-                try d.row(.fail, label, try std.fmt.allocPrint(arena, "no [hook.{s}]", .{entry.hook_name}));
-                continue;
-            }
-            var policy: hook.OnFailure = .fallback;
-            const mapped_cfg = hook.validateHookTable(arena, sections, entry.hook_name, entry.key, &policy) catch {
-                try d.row(.fail, label, "invalid hook");
-                continue;
-            };
-            const mapped_program = hook.resolveProgram(app, mapped_cfg.run) catch {
-                try d.row(.fail, label, "invalid hook");
-                continue;
-            };
-            _ = provenance.evaluateScript(app, mapped_program.owner, mapped_program.path) catch {
-                try d.row(.fail, label, "invalid hook");
-                continue;
-            };
-            try d.row(.ok, label, "");
-        }
-    }
-
-    for (sections) |section| {
-        if (!std.mem.startsWith(u8, section.name, "hook.")) continue;
-        const name = section.name["hook.".len..];
-        const label = section.name;
-        var policy: hook.OnFailure = .fallback;
-        const cfg = hook.validateHookTable(arena, sections, name, "", &policy) catch |e| {
-            try d.row(.fail, label, hook.errorText(e));
-            try unusedHook(d, label, name, referenced.items);
-            continue;
-        };
-        const program = hook.resolveProgram(app, cfg.run) catch |e| {
-            try d.row(.fail, label, hook.errorText(e));
-            try unusedHook(d, label, name, referenced.items);
-            continue;
-        };
-        const approval = provenance.evaluateScript(app, program.owner, program.path) catch |e| {
-            try d.row(.fail, label, hook.errorText(e));
-            try unusedHook(d, label, name, referenced.items);
-            continue;
-        };
-        switch (approval) {
-            .approved => try d.row(.ok, label, try store.toSlash(arena, program.path)),
-            .unapproved => try d.row(.warn, label, try std.fmt.allocPrint(arena, "needs `nix --trust {s}`", .{program.owner})),
-        }
-        try unusedHook(d, label, name, referenced.items);
-    }
-}
-
-fn unusedHook(d: *Doc, label: []const u8, name: []const u8, referenced: []const []const u8) !void {
-    for (referenced) |ref| if (eql(ref, name)) return;
-    try d.row(.note, label, "unused");
 }
 
 /// cmdDoctor runs read-only environment health checks and reports what the
@@ -577,7 +463,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         {
             var always: std.ArrayList([]const u8) = .empty;
             for (aliases.items) |a| {
-                if (context.standing(app, a.name)) try always.append(app.arena, a.name);
+                if (trust.standing(app, a.name)) try always.append(app.arena, a.name);
             }
             if (always.items.len > 0) {
                 try d.row(.note, "trust", try std.fmt.allocPrint(app.arena, "standing trust, never asks: {s}", .{try std.mem.join(app.arena, ", ", always.items)}));
@@ -593,24 +479,6 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
             } else {
                 try d.row(.warn, "shell", try std.fmt.allocPrint(app.arena, "snippet missing ({s}) - run `nix --init`", .{snip}));
             }
-        }
-    }
-
-    try d.section("Env  (.nix/env.toml + ~/.nix/env/<alias>.toml)");
-    {
-        // Same read-only load the injector uses, so the report cannot describe
-        // an environment other than the one a command would actually get.
-        const adata = store.readAliasesFile(app.arena, app.io, app.home) catch "";
-        var findings: []const env_zig.Finding = &.{};
-        if (store.loadAliases(app.arena, adata)) |al| {
-            findings = env_zig.doctorFindings(app, al.items) catch &.{};
-        } else |_| {}
-        for (findings) |f| {
-            try d.row(switch (f.status) {
-                .ok => .ok,
-                .warn => .warn,
-                .note => .note,
-            }, f.label, f.detail);
         }
     }
 
@@ -644,7 +512,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
                     try d.row(.warn, a.name, try std.fmt.allocPrint(app.arena, ":{s} in {s} never runs - the project's .nix/actions.toml defines it too and wins; rename one", .{ priv.name, paths[1] }));
                     any = true;
                 }
-                for (run_zig.mergedActions(app, a.name, a.path, false, false) catch &.{}) |act| {
+                for (run_zig.mergedActions(app, a.name, a.path, false) catch &.{}) |act| {
                     if (try compose.referenceProblem(app, a.name, a.path, act)) |why| {
                         try d.row(.warn, a.name, why);
                         any = true;
@@ -665,64 +533,6 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         }
         if (!any) try d.row(.ok, "actions", "none - every action is as short as nix can make it, and every reference resolves");
     }
-
-    try d.section("Script actions  (~/.nix/jobs)");
-    {
-        const adata = store.readAliasesFile(app.arena, app.io, app.home) catch "";
-        const aliases: std.ArrayList(store.Alias) = store.loadAliases(app.arena, adata) catch .empty;
-        const defaults = actions.loadFile(app.arena, app.io, try actions.defaultPath(app.arena, app.home)) catch &.{};
-        var any = false;
-        for (try jobs.scopes(app)) |scope| {
-            const list = jobs.scan(app, scope) catch continue;
-            for (list, 0..) |job, i| {
-                var duplicate = false;
-                for (list[0..i]) |earlier| if (store.eqlFoldAscii(earlier.name, job.name)) {
-                    duplicate = true;
-                    break;
-                };
-                if (!duplicate) if (jobs.collision(list, job.name)) |pair| {
-                    try d.row(.warn, "jobs", try std.fmt.allocPrint(app.arena, "jobs/{s} has {s} and {s} - keep one", .{ scope, pair.first.file, pair.second.file }));
-                    any = true;
-                };
-                const header = jobs.readHeader(app, job) catch null;
-                if (header) |h| if (h.bad) |why| {
-                    try d.row(.warn, "jobs", try std.fmt.allocPrint(app.arena, "jobs/{s}/{s}: bad nix: header ({s})", .{ scope, job.file, why }));
-                    any = true;
-                };
-                var shadowed_by: ?[]const u8 = null;
-                for (aliases.items) |alias| {
-                    if (!std.mem.eql(u8, scope, "_global") and !store.eqlFoldAscii(scope, alias.name)) continue;
-                    const toml = run_zig.tomlActions(app, alias.name, alias.path) catch &.{};
-                    for (toml) |act| if (store.eqlFoldAscii(act.name, job.name)) {
-                        shadowed_by = alias.name;
-                        break;
-                    };
-                    if (shadowed_by == null) for (defaults) |act| {
-                        if (store.eqlFoldAscii(act.name, job.name)) {
-                            shadowed_by = alias.name;
-                            break;
-                        }
-                    };
-                    if (shadowed_by == null and std.mem.eql(u8, scope, "_global")) {
-                        for (jobs.scan(app, alias.name) catch &.{}) |local| if (store.eqlFoldAscii(local.name, job.name)) {
-                            shadowed_by = alias.name;
-                            break;
-                        };
-                    }
-                    if (shadowed_by != null) break;
-                }
-                if (shadowed_by) |alias| {
-                    try d.row(.warn, "jobs", try std.fmt.allocPrint(app.arena, "jobs/{s}/{s} is shadowed for {s}", .{ scope, job.file, alias }));
-                    any = true;
-                }
-            }
-        }
-        const waiting = (try jobs.candidates(app)).len;
-        if (waiting > 0) try d.row(.info, "jobs", try std.fmt.allocPrint(app.arena, "{d} script actions waiting for nix --clean", .{waiting}));
-        if (!any and waiting == 0) try d.row(.ok, "jobs", "no script action problems");
-    }
-
-    try pasteHooks(&d);
 
     if (json) try renderJson(app, &d) else try renderHuman(app, &d, quiet);
     try app.out.flush();

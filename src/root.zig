@@ -6,13 +6,11 @@ pub const toml = @import("toml.zig");
 pub const cmd_registry = @import("cmd_registry.zig");
 pub const segments = @import("segments.zig");
 pub const segwalk = @import("segwalk.zig");
-pub const context = @import("context.zig");
+pub const trust = @import("trust.zig");
 pub const actions = @import("actions.zig");
-pub const jobs = @import("jobs.zig");
 pub const provenance = @import("provenance.zig");
 pub const config = @import("config.zig");
 pub const clipboard = @import("clipboard.zig");
-pub const hook = @import("hook.zig");
 pub const editor = @import("editor.zig");
 pub const snippet = @import("snippet.zig");
 pub const agents = @import("agents.zig");
@@ -25,8 +23,6 @@ pub const hold = @import("hold.zig");
 pub const png = @import("png.zig");
 pub const winpath = @import("winpath.zig");
 pub const compose = @import("compose.zig");
-pub const ignore = @import("ignore.zig");
-pub const walk = @import("walk.zig");
 pub const glean_pick = @import("glean_pick.zig");
 
 test {

@@ -16,8 +16,7 @@ const STD_INPUT_HANDLE: u32 = @bitCast(@as(i32, -10));
 extern "kernel32" fn GetConsoleMode(hConsoleHandle: *anyopaque, lpMode: *u32) callconv(.winapi) i32;
 extern "kernel32" fn GetConsoleProcessList(lpdwProcessList: [*]u32, dwProcessCount: u32) callconv(.winapi) u32;
 
-/// interactive reports whether stdin is a real console - the same test
-/// secret.readSecretValue makes. A redirected or piped stdin gets EOF rather
+/// interactive reports whether stdin is a real console. A redirected or piped stdin gets EOF rather
 /// than an answer, and reading "" as a decision would be a refusal (or a
 /// confirmation) dressed up as one.
 pub fn interactive() bool {
@@ -619,12 +618,8 @@ fn captureOutputImpl(arena: std.mem.Allocator, io: Io, argv: []const []const u8,
 }
 
 /// runCaptured spawns argv in cwd with an explicit env and returns its stdout
-/// plus exit code, with stdin ignored. For context sources (context.zig): the
-/// script's stdout is CAPTURED rather than inherited so it can be relayed to
-/// stderr by the caller — nix's own stdout carries the resolved path that shell
-/// wrappers read, and a chatty script must never land in the middle of it.
-/// stdin is ignored so a script that tries to prompt gets EOF instead of
-/// hanging a navigation.
+/// plus exit code, with stdin ignored, so a tool that tries to prompt gets EOF
+/// instead of hanging.
 pub fn runCaptured(arena: std.mem.Allocator, io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map) !FilterResult {
     return capture(arena, io, .{
         .argv = argv,

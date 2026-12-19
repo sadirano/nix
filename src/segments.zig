@@ -8,23 +8,13 @@ const eqlFold = @import("util.zig").eqlFoldAscii;
 const centralFile = @import("util.zig").centralFile;
 const toml = @import("toml.zig");
 
-/// One variable, from a `[contexts.vars]` default or produced by a source.
-///
-/// `secret` is the source's own declaration that this value is a credential
-/// (a `secret:NAME=` line in $NIX_CONTEXT_OUT). nix cannot tell a looked-up
-/// client name from a looked-up token by inspection - they are the same bytes
-/// - so the author says which is which, and the marked ones are kept off an
-/// elevated command line and out of the result cache. Static `[contexts.vars]`
-/// defaults are never secret: they sit in a config file in plaintext already.
-pub const Var = struct { key: []const u8, value: []const u8, secret: bool = false };
+/// One variable, from a `[contexts.vars]` default or a wildcard capture.
+pub const Var = struct { key: []const u8, value: []const u8 };
 
-/// One answer a context source returned (#19). A source that knows the answer
-/// returns exactly one and the segment resolves directly; a source
-/// answering a question with several valid answers ("which of my open
-/// tickets?") returns one per candidate and the segment becomes a menu.
+/// One directory a wildcard segment matched. One match resolves directly;
+/// several make the segment a menu.
 ///
-/// `display` is the row a person picks by - the source's `_display` key, or the
-/// first value it returned when it named none. It is never a template variable:
+/// `display` is the row a person picks by. It is never a template variable:
 /// it exists to be read, and a menu whose rows were also environment variables
 /// would make presentation load-bearing.
 pub const Candidate = struct { display: []const u8, vars: []Var };
@@ -36,22 +26,14 @@ pub const ContextDef = struct {
     source_template: []const u8 = "",
     /// Static `${}` defaults from the block's `[contexts.vars]` sub-table.
     /// These are TEMPLATE variables, not environment variables: they feed
-    /// source-template and the `run` line, and never reach a child process.
+    /// source-template and never reach a child process.
     /// Lowest precedence of all sources, so a same-named environment variable
     /// overrides one without editing config.
     vars: std.ArrayList(Var) = .empty,
-    /// `run` makes this a context SOURCE (context.zig): a command template
-    /// expanded with the pre-script vars, executed to produce more vars for
-    /// source-template and the child environment. Empty for a static context.
-    run: []const u8 = "",
-    /// `cache` is the TTL for this source's result ("10m", "1h", "0" to
-    /// disable). Empty means the default (context.default_ttl_secs).
-    cache: []const u8 = "",
-    /// `uses` names a `[[producers]]` block to run instead of an inline `run`
-    /// line (issue #3). The producer owns the command; this context supplies
-    /// the values its `${}` references resolve against. `run` wins if both are
-    /// set, so an inline command is never silently ignored.
-    uses: []const u8 = "",
+    /// `removed` names a key this block set that nix no longer runs (`run`
+    /// or `uses`, from context sources). Resolution refuses the segment and
+    /// names the key rather than landing somewhere the block did not mean.
+    removed: []const u8 = "",
     /// `depth` bounds how many levels a `**` in source-template may descend
     /// (segwalk.zig). Empty means the default.
     depth: []const u8 = "",
@@ -67,25 +49,13 @@ pub const ContextDef = struct {
     origin: []const u8 = "",
 };
 
-/// ProducerDef is the reusable half of a context source: a named command that
-/// several contexts (in several projects) can share. Splitting it out is what
-/// lets one "which client owns this ticket" lookup serve every repo, and it
-/// keeps the executing declaration in a file the machine owner wrote while the
-/// path-shaping half travels with the project.
-pub const ProducerDef = struct {
-    name: []const u8 = "",
-    run: []const u8 = "",
-    /// Default TTL for this producer's results; a context's own `cache`
-    /// overrides it.
-    cache: []const u8 = "",
-    origin: []const u8 = "",
-};
-
-/// SegFile is one parsed segments.toml: its contexts and its producers.
+/// SegFile is one parsed segments.toml: its contexts.
 pub const SegFile = struct {
     contexts: []ContextDef = &.{},
-    producers: []ProducerDef = &.{},
 };
+
+/// The most directories a wildcard segment offers as a menu.
+pub const max_candidates: usize = 200;
 
 pub const ParsedSegment = struct {
     name: []const u8,
@@ -137,8 +107,8 @@ pub fn centralPath(arena: std.mem.Allocator, home: []const u8, alias: []const u8
 
 // ---- [[contexts]] parser ----------------------------------------------------
 
-/// loadSegmentsFile parses one segments.toml into its [[contexts]] and
-/// [[producers]] array-of-tables. Missing file → empty. Handles
+/// loadSegmentsFile parses one segments.toml into its [[contexts]]
+/// array-of-tables. Missing file → empty. Handles
 /// `[contexts.vars]` sub-tables for the static variable map.
 pub fn loadSegmentsFile(arena: std.mem.Allocator, io: Io, path: []const u8) !SegFile {
     const data = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |e| switch (e) {
@@ -157,9 +127,7 @@ pub fn loadSegmentsFile(arena: std.mem.Allocator, io: Io, path: []const u8) !Seg
 /// line whose string never closes defines nothing.
 pub fn parseInto(arena: std.mem.Allocator, data: []const u8, path: []const u8) !SegFile {
     var contexts: std.ArrayList(ContextDef) = .empty;
-    var producers: std.ArrayList(ProducerDef) = .empty;
     var cur: ?usize = null;
-    var cur_prod: ?usize = null;
     var in_vars = false;
     var lines = toml.Lines.init(data);
     while (lines.next()) |item| {
@@ -168,19 +136,11 @@ pub fn parseInto(arena: std.mem.Allocator, data: []const u8, path: []const u8) !
                 if (h.array and std.mem.eql(u8, h.name, "contexts")) {
                     try contexts.append(arena, .{ .origin = path });
                     cur = contexts.items.len - 1;
-                    cur_prod = null;
-                    in_vars = false;
-                } else if (h.array and std.mem.eql(u8, h.name, "producers")) {
-                    try producers.append(arena, .{ .origin = path });
-                    cur_prod = producers.items.len - 1;
-                    cur = null;
                     in_vars = false;
                 } else if (!h.array and std.mem.eql(u8, h.name, "contexts.vars")) {
                     in_vars = cur != null;
-                    cur_prod = null;
                 } else {
                     cur = null;
-                    cur_prod = null;
                     in_vars = false;
                 }
                 continue;
@@ -190,16 +150,6 @@ pub fn parseInto(arena: std.mem.Allocator, data: []const u8, path: []const u8) !
         };
         const key = kv.key;
         const val = (try toml.unquote(arena, kv.raw)) orelse continue;
-        if (cur_prod) |pidx| {
-            if (std.mem.eql(u8, key, "name")) {
-                producers.items[pidx].name = val;
-            } else if (std.mem.eql(u8, key, "run")) {
-                producers.items[pidx].run = val;
-            } else if (std.mem.eql(u8, key, "cache")) {
-                producers.items[pidx].cache = val;
-            }
-            continue;
-        }
         const idx = cur orelse continue;
         if (in_vars) {
             try contexts.items[idx].vars.append(arena, .{ .key = try arena.dupe(u8, key), .value = val });
@@ -211,25 +161,15 @@ pub fn parseInto(arena: std.mem.Allocator, data: []const u8, path: []const u8) !
             contexts.items[idx].param = val;
         } else if (std.mem.eql(u8, key, "source-template")) {
             contexts.items[idx].source_template = val;
-        } else if (std.mem.eql(u8, key, "run")) {
-            contexts.items[idx].run = val;
-        } else if (std.mem.eql(u8, key, "cache")) {
-            contexts.items[idx].cache = val;
-        } else if (std.mem.eql(u8, key, "uses")) {
-            contexts.items[idx].uses = val;
+        } else if (std.mem.eql(u8, key, "run") or std.mem.eql(u8, key, "uses")) {
+            contexts.items[idx].removed = if (std.mem.eql(u8, key, "run")) "run" else "uses";
         } else if (std.mem.eql(u8, key, "depth")) {
             contexts.items[idx].depth = val;
         } else if (std.mem.eql(u8, key, "target")) {
             contexts.items[idx].target = val;
         }
     }
-    return .{ .contexts = contexts.items, .producers = producers.items };
-}
-
-/// lookupProducer finds a producer by name (case-insensitive, like segments).
-pub fn lookupProducer(list: []const ProducerDef, name: []const u8) ?*const ProducerDef {
-    for (list) |*p| if (eqlFold(p.name, name)) return p;
-    return null;
+    return .{ .contexts = contexts.items };
 }
 
 // ---- lookup -----------------------------------------------------------------
@@ -305,11 +245,6 @@ pub fn checkTarget(
 ) !bool {
     if (!std.mem.eql(u8, cd.origin, central)) {
         try err.print("nix: segment \"{s}\": `target` is honored only in {s}, never in a project's or the global segments file\n", .{ cd.segment, central });
-        return false;
-    }
-    // A source's variables cannot shape a target in the same context.
-    if (cd.run.len > 0 or cd.uses.len > 0) {
-        try err.print("nix: segment \"{s}\": `target` cannot be combined with `run` or `uses`\n", .{cd.segment});
         return false;
     }
     // Every segment to its right already named a place inside the alias, and
@@ -455,15 +390,14 @@ test "guardFragment: rejects traversal and absolute escapes" {
     try std.testing.expect(!guardFragment("a\x00b")); // embedded NUL
 }
 
-test "parse: [contexts.vars] binds to the PRECEDING block, run/cache read" {
+test "parse: [contexts.vars] binds to the PRECEDING block" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
     const data =
         \\[[contexts]]
         \\segment = "a"
-        \\run = "lookup ${a}"
-        \\cache = "1h"
+        \\source-template = "/${region}"
         \\
         \\[contexts.vars]
         \\region = "eu-west"
@@ -474,8 +408,7 @@ test "parse: [contexts.vars] binds to the PRECEDING block, run/cache read" {
     ;
     const ctxs = (try parseInto(a, data, "F")).contexts;
     try std.testing.expectEqual(@as(usize, 2), ctxs.len);
-    try std.testing.expectEqualStrings("lookup ${a}", ctxs[0].run);
-    try std.testing.expectEqualStrings("1h", ctxs[0].cache);
+    try std.testing.expectEqualStrings("/${region}", ctxs[0].source_template);
     try std.testing.expectEqualStrings("F", ctxs[0].origin); // for the trust hash
     // The vars table attaches to "a"; "b", declared after it, gets none.
     try std.testing.expectEqual(@as(usize, 1), ctxs[0].vars.items.len);
@@ -483,59 +416,26 @@ test "parse: [contexts.vars] binds to the PRECEDING block, run/cache read" {
     try std.testing.expectEqual(@as(usize, 0), ctxs[1].vars.items.len);
 }
 
-test "parse: unrelated headers close context and producer blocks" {
+test "parse: unrelated headers close a context block" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    for ([_][]const u8{ "[other]", "[[other]]", "[contexts]", "[producers]", "[[contexts.vars]]" }) |header| {
-        const data = try std.fmt.allocPrint(arena.allocator(), "[[contexts]]\nsegment = 'task'\nrun = 'context-run'\n[contexts.vars]\nregion = 'local'\n{s}\nsegment = 'wrong'\nrun = 'wrong'\n[contexts.vars]\nregion = 'wrong'\n" ++
-            "[[producers]]\nname = 'lookup'\nrun = 'producer-run'\n{s}\nname = 'wrong'\nrun = 'wrong'\n", .{ header, header });
+    for ([_][]const u8{ "[other]", "[[other]]", "[contexts]", "[producers]", "[[producers]]", "[[contexts.vars]]" }) |header| {
+        const data = try std.fmt.allocPrint(arena.allocator(), "[[contexts]]\nsegment = 'task'\nsource-template = '/t'\n[contexts.vars]\nregion = 'local'\n{s}\nsegment = 'wrong'\nsource-template = '/wrong'\n[contexts.vars]\nregion = 'wrong'\n", .{header});
         const sf = try parseInto(arena.allocator(), data, "segments.toml");
+        try std.testing.expectEqual(@as(usize, 1), sf.contexts.len);
         try std.testing.expectEqualStrings("task", sf.contexts[0].segment);
-        try std.testing.expectEqualStrings("context-run", sf.contexts[0].run);
+        try std.testing.expectEqualStrings("/t", sf.contexts[0].source_template);
         try std.testing.expectEqual(@as(usize, 1), sf.contexts[0].vars.items.len);
-        try std.testing.expectEqualStrings("lookup", sf.producers[0].name);
-        try std.testing.expectEqualStrings("producer-run", sf.producers[0].run);
     }
 }
 
-test "parse: [contexts.vars] after a producer does not write into it" {
+test "parse: a removed run or uses key is recorded, so resolution refuses the segment" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const sf = try parseInto(arena.allocator(), "[[contexts]]\nsegment = 'task'\n[[producers]]\nname = 'lookup'\nrun = 'producer-run'\n[contexts.vars]\nname = 'wrong'\nrun = 'wrong'\n", "segments.toml");
-    try std.testing.expectEqualStrings("lookup", sf.producers[0].name);
-    try std.testing.expectEqualStrings("producer-run", sf.producers[0].run);
-    try std.testing.expectEqual(@as(usize, 0), sf.contexts[0].vars.items.len);
-}
-
-test "parse: [[producers]] alongside contexts, uses reference, no bleed" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const data =
-        \\[[producers]]
-        \\name = "ticket"
-        \\run = "set_vars ${task}"
-        \\cache = "1h"
-        \\
-        \\[[contexts]]
-        \\segment = "task"
-        \\uses = "ticket"
-        \\source-template = "/${client_name}/${task}"
-        \\
-    ;
-    const sf = try parseInto(a, data, "F");
-    try std.testing.expectEqual(@as(usize, 1), sf.producers.len);
-    try std.testing.expectEqualStrings("ticket", sf.producers[0].name);
-    try std.testing.expectEqualStrings("set_vars ${task}", sf.producers[0].run);
-    try std.testing.expectEqualStrings("1h", sf.producers[0].cache);
-    try std.testing.expectEqualStrings("F", sf.producers[0].origin); // hashed for trust
-    try std.testing.expectEqual(@as(usize, 1), sf.contexts.len);
-    try std.testing.expectEqualStrings("ticket", sf.contexts[0].uses);
-    // A producer's `run`/`cache` must not leak into the context that follows it.
-    try std.testing.expectEqualStrings("", sf.contexts[0].run);
-    try std.testing.expectEqualStrings("", sf.contexts[0].cache);
-    try std.testing.expect(lookupProducer(sf.producers, "TICKET") != null); // fold match
-    try std.testing.expect(lookupProducer(sf.producers, "nope") == null);
+    const sf = try parseInto(arena.allocator(), "[[contexts]]\nsegment = 'a'\nrun = 'lookup'\n[[contexts]]\nsegment = 'b'\nuses = 'ticket'\n[[contexts]]\nsegment = 'c'\nsource-template = '/c'\n", "segments.toml");
+    try std.testing.expectEqualStrings("run", sf.contexts[0].removed);
+    try std.testing.expectEqualStrings("uses", sf.contexts[1].removed);
+    try std.testing.expectEqualStrings("", sf.contexts[2].removed);
 }
 
 test "lookupContext / lookupGlobalContext: fold match and global scope gate" {

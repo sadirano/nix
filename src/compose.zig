@@ -14,7 +14,6 @@ const store = @import("store.zig");
 const proc = @import("proc.zig");
 const app_zig = @import("app.zig");
 const run = @import("run.zig");
-const jobs = @import("jobs.zig");
 const util = @import("util.zig");
 
 const App = app_zig.App;
@@ -44,7 +43,7 @@ pub fn referenceProblem(app: *App, alias: []const u8, dir: []const u8, a: action
     return null;
 }
 
-pub const Raw = struct { action: actions.Action, from_project: bool, job: ?jobs.Job = null };
+pub const Raw = struct { action: actions.Action, from_project: bool };
 
 /// An empty `dir` is the machine-wide file alone, as resolveExportAction means
 /// it: there is no alias dir, and the cwd's project actions are not consulted.
@@ -58,10 +57,6 @@ pub fn lookupRaw(app: *App, alias: []const u8, dir: []const u8, name: []const u8
         for (try actions.loadFile(app.arena, app.io, p)) |a| if (store.eqlFoldAscii(a.name, name))
             return .{ .action = a, .from_project = i == 0 };
     }
-    if (try jobs.lookup(app, alias, name)) |job|
-        return .{ .action = try jobs.asAction(app, job), .from_project = false, .job = job };
-    if (try jobs.lookup(app, "_global", name)) |job|
-        return .{ .action = try jobs.asAction(app, job), .from_project = false, .job = job };
     return null;
 }
 
@@ -75,8 +70,7 @@ pub fn expandAction(app: *App, alias: []const u8, dir: []const u8, raw: Raw, cha
         .command = try scriptForm(app, alias, dir, a.command, a.shell),
         .from_project = raw.from_project,
         .shell = a.shell,
-        .written = if (raw.job != null) "" else a.command,
-        .job = raw.job,
+        .written = a.command,
     };
     // `chain` is the actions being expanded above this one. Meeting one of
     // them again is a loop, and the message names it; only a chain with no
@@ -100,10 +94,6 @@ pub fn expandAction(app: *App, alias: []const u8, dir: []const u8, raw: Raw, cha
             problem.* = try std.fmt.allocPrint(app.arena, ":{s} refers to :{s}, which is not an action of {s}", .{ a.name, ref, alias });
             return error.BadActionReference;
         };
-        if (hit.job != null) {
-            problem.* = try std.fmt.allocPrint(app.arena, ":{s} refers to :{s}, a script action - run it directly with x {s} :{s}", .{ a.name, ref, alias, ref });
-            return error.BadActionReference;
-        }
         // Each shell gets its command as a script of its own, so text meant for
         // one cannot be spliced into another's.
         if (hit.action.shell != a.shell) {
@@ -463,52 +453,4 @@ test "project ps1 stays relative with a trailing separator" {
         const command = try scriptForm(&app, "acme", dir, "sw3 --arg", .default);
         try std.testing.expect(std.mem.endsWith(u8, command, " -File .nix\\scripts\\sw3.ps1 --arg"));
     }
-}
-
-test "resolving and linting a toml action leaves the job log unloaded" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const io = std.testing.io;
-    try tmp.dir.createDir(io, "actions", .default_dir);
-    try tmp.dir.createDir(io, "jobs", .default_dir);
-    try tmp.dir.createDir(io, "jobs/pa", .default_dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "actions/pa.toml", .data = "[actions]\nhello = \"echo hello\"\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "jobs/pa/budget.cmd", .data = ":: nix: uses=1 - Spend once\r\n@echo off\r\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "jobs/runs.log", .data = "100 pa/budget.cmd ok\n" });
-    const home = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
-    defer std.testing.allocator.free(home);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    var env: std.process.Environ.Map = .init(arena_state.allocator());
-    var err_buf: [1024]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&err_buf);
-    var app: App = .{ .arena = arena_state.allocator(), .io = io, .out = &writer, .err = &writer, .environ = .empty, .env_map = &env, .home = home, .argv0 = "nix", .json = false, .no_prompt = true };
-    try std.testing.expect((try jobs.lookup(&app, "pa", "budget")).?.header.uses != null);
-    const resolved = (try run.resolveAction(&app, "pa", home, "hello")).?;
-    try std.testing.expectEqualStrings("echo hello", resolved.command);
-    try std.testing.expect(app.job_log == null);
-    _ = try shorterForm(&app, "pa", home, "hello", resolved.written);
-    try std.testing.expect(app.job_log == null);
-}
-
-test "shorterForm never suggests a reference to a script action" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const io = std.testing.io;
-    try tmp.dir.createDir(io, "actions", .default_dir);
-    try tmp.dir.createDir(io, "jobs", .default_dir);
-    try tmp.dir.createDir(io, "jobs/pa", .default_dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "actions/pa.toml", .data = "[actions]\nhello = \"echo hello\"\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "jobs/pa/task.py", .data = "print('task')\n" });
-    const home = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
-    defer std.testing.allocator.free(home);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    var env: std.process.Environ.Map = .init(arena_state.allocator());
-    var err_buf: [1024]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&err_buf);
-    var app: App = .{ .arena = arena_state.allocator(), .io = io, .out = &writer, .err = &writer, .environ = .empty, .env_map = &env, .home = home, .argv0 = "nix", .json = false, .no_prompt = true };
-    const job = (try jobs.lookup(&app, "pa", "task")).?;
-    const written = try std.fmt.allocPrint(app.arena, "{s} --dry-run", .{(try jobs.asAction(&app, job)).command});
-    try std.testing.expect((try shorterForm(&app, "pa", home, "preview", written)) == null);
 }

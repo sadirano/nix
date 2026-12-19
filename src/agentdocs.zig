@@ -149,9 +149,6 @@ pub const specs = [_]Spec{
         \\the one place a listing writes anything, and the reason
         \\`${cmd:o} <alias> :` / `${cmd:x} <alias> :` are the read-only forms of
         \\the same question.
-        \\`${cmd:e} <alias> :<name>` opens a script action's file when that
-        \\name resolves to a script. A toml action with the same name wins,
-        \\and its `:<name>` still reaches the editor unchanged.
         ,
         .agent_use =
         \\Don't run it - it spawns a GUI window and takes the user's focus, and
@@ -236,7 +233,6 @@ pub const specs = [_]Spec{
         \\Writes whatever the clipboard holds into the alias dir: text becomes a
         \\.md file, an image becomes a .png, and copied FILES are copied in as
         \\files. An optional name sets the basename.
-        \\A private ~/.nix/hooks.toml hook may name or clean text pastes first; nix --doctor checks it.
         ,
         .agent_use =
         \\Don't run it. It materializes files from state you can't inspect, into
@@ -250,33 +246,6 @@ pub const specs = [_]Spec{
             "`${cmd:p} acme design-notes` - save it under a name",
         },
         .see_also = &.{"y"},
-    },
-    .{
-        .slot = "w",
-        .topic = "w",
-        .args = "<alias> <name>.<ext>",
-        .summary = "save clipboard text as a script action",
-        .safety = .user_surface,
-        .detail =
-        \\`w <alias> <name>.<ext>` saves the clipboard as a private script
-        \\action. `w --global <name>.<ext>` saves one visible through every
-        \\alias. The extension is required: .ps1, .py, .js, or .cmd. The name
-        \\must be one path component, and an existing basename in that scope
-        \\is never overwritten, even if its extension differs. An empty
-        \\clipboard refuses. Capture never runs or approves the script.
-        ,
-        .agent_use =
-        \\The clipboard belongs to the user. Write a reviewed script file
-        \\directly for an agent handoff; suggest `w` when the user wants to
-        \\capture what they copied. See `nix --agent jobs` for the header and
-        \\first-run approval.
-        ,
-        .suggest = "After copying a script, use `${cmd:w} <alias> <name>.<ext>` to save it.",
-        .examples = &.{
-            "`${cmd:w} acme repair.ps1` - capture for one alias",
-            "`${cmd:w} --global report.py` - capture for every alias",
-        },
-        .see_also = &.{ "jobs", "e", "x" },
     },
     .{
         .slot = "x",
@@ -594,31 +563,6 @@ pub const specs = [_]Spec{
         .see_also = &.{"state"},
     },
     .{
-        .topic = "--secret",
-        .args = "set|rm|list [NAME]",
-        .summary = "manage ${secret:NAME} values used by actions",
-        .safety = .user_surface,
-        .detail =
-        \\Stores named secrets in the Windows Credential Manager for actions to
-        \\reference as ${secret:NAME}. The value is never written to
-        \\actions.toml, so the file stays safe to commit.
-        ,
-        .agent_use =
-        \\Write ${secret:NAME} into an action when it needs a credential, and
-        \\tell the user to run `nix --secret set NAME` themselves.
-        \\
-        \\Don't run `--secret set` yourself: it reads the value from a console
-        \\with echo off, so only the user can answer it. `nix --secret list`
-        \\(names only, no values) is safe.
-        ,
-        .suggest = "Tell the user to store it once: `nix --secret set DEPLOY_TOKEN`.",
-        .examples = &.{
-            "`nix --secret list` - names only, safe to run",
-            "`nix --secret set DEPLOY_TOKEN` - the user runs this, not you",
-        },
-        .see_also = &.{ "actions", "env" },
-    },
-    .{
         .topic = "--sync-bin",
         .args = "",
         .summary = "install projects' [bin] exports into ~/.nix/bin",
@@ -689,8 +633,7 @@ pub const specs = [_]Spec{
         \\~/.nix/scripts/<alias>/ holds private ones for that alias only, and
         \\~/.nix/scripts/ ones for every alias, in that order after the project.
         \\Machine-wide personal actions live in ~/.nix/actions/_default.toml at
-        \\lowest precedence, so they're available through any alias. Values may
-        \\reference ${secret:NAME}; see `--agent --secret`.
+        \\lowest precedence, so they're available through any alias.
         \\
         \\Arguments are appended to the command, or substituted into an {args}
         \\placeholder if it has one:
@@ -760,157 +703,22 @@ pub const specs = [_]Spec{
             "`${cmd:x} acme :` - list this project's actions",
             "`${cmd:x} acme :test` - run one",
         },
-        .see_also = &.{ "x", "--actions", "--secret", "--sync-bin", "env" },
-    },
-    .{
-        .topic = "jobs",
-        .summary = "private script actions with optional use budgets",
-        .safety = .safe,
-        .detail =
-        \\A script file is an action. Keep it in the private nix store:
-        \\
-        \\    ~/.nix/jobs/<alias>/<name>.<ext>    one alias
-        \\    ~/.nix/jobs/_global/<name>.<ext>  every alias
-        \\    ~/.nix/jobs/runs.log             starts, successes, approvals
-        \\
-        \\Extensions select the runner: .ps1 uses PowerShell with -NoProfile
-        \\-ExecutionPolicy Bypass -File, .py uses python, .js node, and .cmd
-        \\cmd. A missing runtime is an error, never a reason to substitute.
-        \\The first line, or the second after a shebang, may contain a header in the
-        \\script's comment syntax: `# nix: uses=3 - Re-seed the demo ladder`
-        \\(`//` for .js, `::` for .cmd). A positive `uses=N` makes it
-        \\disposable; without it the script is permanent. Only a successful
-        \\run spends a use. A spent script still runs and warns. The first run
-        \\and every content edit require approval after showing the script.
-        \\Without a console, an unapproved script refuses to run.
-        \\
-        \\Run one as `nix <alias> --run :<name>`. Script lookup uses the
-        \\alias scope before `_global`, after all toml action layers. A toml
-        \\action can shadow a script; `--keep` still finds the script.
-        \\Two files with the same basename in one scope are an error.
-        \\`w <alias> <name>.<ext>` captures clipboard text into the alias
-        \\scope, and `w --global <name>.<ext>` into `_global`. It refuses
-        \\an empty clipboard or an existing basename and never runs or
-        \\approves what it saves. `e <alias> :<name>` opens a script file
-        \\only when run resolution picks that script; a shadowed script is
-        \\not what `e` opens.
-        \\
-        \\`nix --clean` lists spent budgeted scripts and budgeted scripts
-        \\whose file edit and last attempt are both older than 14 days.
-        \\A never-run script uses its edit time. Permanent scripts are never
-        \\candidates. At a console it asks once before deleting the listed
-        \\files and their run-log lines. Without a console it lists only.
-        \\Deletion stays directly inside a jobs scope and never follows a
-        \\symlink or junction.
-        \\
-        \\`nix --keep <alias> :<name>` removes `uses=N` from the script's
-        \\header, keeping its description. If the old content was approved,
-        \\nix records approval for its own rewrite so the next run does not ask.
-        ,
-        .agent_use =
-        \\When you would hand the user a command to paste, write the script
-        \\under `~/.nix/jobs/<alias>/<name>.<ext>` with `uses=N` in its first
-        \\line header (`# nix: uses=1 - What it does`, `//` for .js, `::`
-        \\for .cmd). Give them `x <alias> :<name>`. The first run shows the
-        \\whole script and asks for approval. Do not approve it for them.
-        \\
-        \\Use `nix --clean` to inspect candidates without a console. Give the
-        \\user the same command at a console when they want to delete them.
-        \\Use `nix --keep <alias> :<name>` when the script should remain
-        \\available after its budget is spent.
-        ,
-        .examples = &.{
-            "`w acme repair.ps1` - capture copied script text",
-            "`e acme :repair` - open the script chosen by run resolution",
-            "`nix --clean` - list candidates and ask before deletion at a console",
-            "`nix --keep acme :repair` - make a budgeted script permanent",
-        },
-        .see_also = &.{ "actions", "x", "--doctor" },
-    },
-    .{
-        .topic = "env",
-        .summary = "per-project environment (.nix/env.toml)",
-        .safety = .safe,
-        .detail =
-        \\Variables that follow the DIRECTORY instead of the shell. Two layers:
-        \\
-        \\    <alias-dir>/.nix/env.toml    committed with the project
-        \\    ~/.nix/env/<alias>.toml      private to this machine
-        \\
-        \\    [env]
-        \\    DATABASE_URL = "postgres://localhost/dev"
-        \\    ACME_TOKEN   = "${secret:acme-api}"
-        \\
-        \\Both are injected into every `nix <alias> --run ...` and every
-        \\`o <alias>` session. The PRIVATE central file wins per key - the
-        \\committed file holds the project's defaults, and the central one is the
-        \\only way to override a value without dirtying the repo. Names match
-        \\case-insensitively.
-        \\
-        \\A value is literal text apart from ${secret:NAME}, which resolves at
-        \\injection time and never appears in a listing. PATH, PATHEXT, COMSPEC
-        \\and anything starting with NIX_ are refused: composing PATH is the job
-        \\of .nix/scripts and [bin].
-        \\
-        \\`nix <alias> --env` prints the merged result with per-key provenance,
-        \\showing secrets as the reference rather than the value.
-        \\
-        \\PROVENANCE: the project file arrives with a `git clone` and steers
-        \\everything the project later runs, so it must be approved before it may
-        \\set anything - `nix --trust <alias>` (or `nix --trust <alias> env`), and
-        \\any edit re-arms it. Until then nix says so once and runs WITHOUT that
-        \\layer; it never refuses to run or navigate over an env file. The central
-        \\file is under ~/.nix and is never gated.
-        ,
-        .agent_use =
-        \\Read it before assuming a command needs configuring: `nix <alias> --env`
-        \\is safe and prints no credentials. Inside a command started by
-        \\`--run`, the variables are simply there - don't re-read the file.
-        \\
-        \\Writing a project's .nix/env.toml is encouraged, like actions.toml. Put
-        \\a ${secret:NAME} reference in it for anything credential-shaped and
-        \\tell the user to run `nix --secret set NAME`, never a literal token.
-        \\
-        \\A file you just wrote is unapproved code like any other: it will not
-        \\inject until the user runs --trust, which is theirs to run.
-        ,
-        .suggest = "When a project needs configuration to run: put it in .nix/env.toml and point them at `nix <alias> --env`.",
-        .examples = &.{
-            "`nix acme --env` - the merged environment, with provenance",
-            "`nix --trust acme env` - the user approves the committed file",
-        },
-        .see_also = &.{ "actions", "--secret", "x" },
+        .see_also = &.{ "x", "--actions", "--sync-bin" },
     },
     .{
         .topic = "segments",
-        .summary = "sub-alias paths (<seg>@<alias>) and context sources",
+        .summary = "sub-alias paths (<seg>@<alias>)",
         .safety = .safe,
         .detail =
         \\`<seg>@<alias>` resolves a named sub-path under an alias - `docs@acme`
         \\might be the project's docs dir. Segments are defined per-alias in the
         \\project's .nix/segments.toml, or globally in ~/.nix/segments.toml.
         \\
-        \\A [[contexts]] segment can compute its path by running a script
-        \\(`run`), for cases where the target depends on state - the current
-        \\sprint directory, today's log folder. Results are cached with a TTL.
-        \\Because executing a script is a real side effect, a context source's
-        \\bytes must be approved with `nix --trust <alias> [segment]` before its
-        \\run will execute, and any edit to the script re-arms that prompt.
-        \\
-        \\A source writes `KEY=VALUE` lines to $NIX_CONTEXT_OUT. A key written
-        \\`secret:NAME=` declares that value a credential: it reaches the child
-        \\and the path template like any other, but the result is not cached,
-        \\since the cache is a plaintext file.
-        \\
-        \\A source may answer with SEVERAL blocks, separated by a `---` line,
-        \\one per candidate ("which of my open tickets?"). One block resolves
-        \\silently, several open a picker, and `_display` names each row.
-        \\
         \\A source-template containing `*` SEARCHES instead of naming: each `*`
         \\matches directory names one level deep, and `${name=*}` binds the
         \\matched name as a variable. `source-template = "/${client=*}/${t=*}"`
-        \\lets `t:1@tasks` find tasks/<whichever client>/1 with no script. One
-        \\match resolves, several open the same picker, none is an error. It
+        \\lets `t:1@tasks` find tasks/<whichever client>/1. One
+        \\match resolves, several open a picker, none is an error. It
         \\runs nothing, so it needs no approval. A component that is exactly
         \\`**` matches any number of levels, bounded by the context's `depth`
         \\(default 4), never descending into a match, and refusing once it has
@@ -927,20 +735,17 @@ pub const specs = [_]Spec{
         \\nothing is there. `nix
         \\--contexts` lists the global segments.
         \\
-        \\A segment whose source offers several candidates cannot be resolved
-        \\without picking one, so it prints the rows and exits non-zero in your
-        \\shell rather than hanging. Do not retry it: read the rows, then use
-        \\the inline form (`nix <seg>:<value>@<alias>`), which never prompts.
-        \\A wildcard segment is the exception: its inline value is a pattern,
-        \\and several directories matching it still print and exit non-zero -
-        \\use a more specific value, or name the parent segment explicitly.
+        \\A wildcard segment that matches several directories cannot be
+        \\resolved without picking one, so it prints the rows and exits non-zero
+        \\in your shell rather than hanging. Do not retry it: use a more
+        \\specific inline value, or name the parent segment explicitly.
         \\
         \\Do not run `--trust` on the user's behalf - and you cannot: it prints
         \\everything it would approve, asks once, and refuses outright without a
         \\console, which is the position your shell is in. The bare
         \\`nix --trust <alias>` form covers the alias's
-        \\project actions and scripts as well as its context sources: it is the
-        \\user saying they have read the repo.
+        \\project actions and scripts: it is the user saying they have read the
+        \\repo.
         ,
         .examples = &.{
             "`nix docs@acme` - resolve a segment to its path",
@@ -956,9 +761,8 @@ pub const specs = [_]Spec{
         \\~/.nix holds aliases.toml (name -> path), config.toml
         \\([shortcuts], [picker], [grep], [notify], [bin], [history]), history
         \\(distinct command lines, when [history] enabled), segments.toml,
-        \\trusted.toml + contexts-cache.toml (context approvals and
-        \\their cached results), exports.toml (what --sync-bin installed), env/
-        \\(private per-alias environment layers), bin/ (the command wrappers plus
+        \\trusted.toml (approvals), exports.toml (what --sync-bin installed),
+        \\bin/ (the command wrappers plus
         \\[bin] exports, on PATH), and AGENTS.md - this guide's short form,
         \\regenerated by --sync.
         \\

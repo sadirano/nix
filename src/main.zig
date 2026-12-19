@@ -13,7 +13,6 @@ const agents = @import("agents.zig");
 const agentdocs = @import("agentdocs.zig");
 const actions = @import("actions.zig");
 const compose = @import("compose.zig");
-const jobcmd = @import("jobcmd.zig");
 const winpath = @import("winpath.zig");
 const util = @import("util.zig");
 const app_zig = @import("app.zig");
@@ -34,9 +33,6 @@ const paste = @import("paste.zig");
 const bin_exports = @import("bin_exports.zig");
 const exports = @import("exports.zig");
 const palette = @import("palette.zig");
-const secret = @import("secret.zig");
-const context = @import("context.zig");
-const env_zig = @import("env.zig");
 const grammar = @import("grammar.zig");
 const toml = @import("toml.zig");
 
@@ -345,14 +341,10 @@ fn dispatchSystem(app: *App, flag: []const u8, rest: [][]const u8) !u8 {
         },
         .edit => cmdEdit(app, "", rest),
         .doctor => doctor.cmdDoctor(app, rest),
-        .clean => jobcmd.cmdClean(app, rest),
-        .keep => jobcmd.cmdKeep(app, rest),
-        .write => jobcmd.cmdWrite(app, rest),
         .contexts => cmdContexts(app),
         .actions => palette.cmdActions(app, rest),
         .sync => init_zig.cmdSync(app),
         .sync_bin => bin_exports.cmdSyncBin(app),
-        .secret => secret.cmdSecret(app, rest),
         .trust => provenance.cmdTrust(app, rest),
         .agent => cmdAgent(app, rest),
         .quit => quit.cmdQuit(app, rest),
@@ -366,7 +358,6 @@ fn dispatchSystem(app: *App, flag: []const u8, rest: [][]const u8) !u8 {
         // Empty target (fzf has no current item) -> empty preview, not an error.
         // Join multiple tokens so unquoted paths with spaces still resolve.
         .preview => cmdPreview(app, try std.mem.join(app.arena, " ", rest)),
-        .walk => @import("walk.zig").cmdWalk(app, rest),
         .rga_preview => cmdRgaPreview(app, try std.mem.join(app.arena, " ", rest)),
         .search_producer => @import("search_merge.zig").cmdProducer(app, rest),
     };
@@ -435,10 +426,6 @@ fn dispatchAlias(app: *App, alias: []const u8, rest: [][]const u8) !u8 {
         .grep => cmdGrep(app, alias, action_args),
         .find => cmdFind(app, alias, action_args),
         .paste => cmdPaste(app, alias, action_args),
-        .env => blk: {
-            const dir = (try resolveAliasPath(app, alias)) orelse break :blk 1;
-            break :blk env_zig.cmdEnv(app, alias, dir, action_args);
-        },
     };
 }
 
@@ -537,13 +524,6 @@ const resolveEditor = app_zig.resolveEditor;
 
 fn cmdEdit(app: *App, alias: []const u8, files: [][]const u8) !u8 {
     const dir = if (alias.len == 0) app.home else (try resolveAliasPath(app, alias)) orelse return 1;
-    if (alias.len > 0 and files.len > 0 and files[0].len > 1 and files[0][0] == ':') {
-        const resolved = try compose.lookupRaw(app, alias, dir, files[0][1..]);
-        if (resolved) |action| if (action.job) |job| {
-            if (files.len == 1) return app_zig.openFileInEditor(app, job.path, "", dir);
-            files[0] = job.path;
-        };
-    }
     const ed = resolveEditor(app) orelse {
         try app.err.writeAll("nix: no $EDITOR set and none of nvim/vim/code/nano/notepad found on PATH\n");
         return 1;
@@ -750,12 +730,6 @@ fn desugarMultiCall(arena: std.mem.Allocator, action: []const u8, args: [][]cons
         for (args, 0..) |a, i| out[1 + i] = a;
         return .{ .args = out, .nav_alias = "", .is_nav = false };
     }
-    if (eql(action, "write") and !(args.len == 1 and eql(args[0], "--agent"))) {
-        const out = try arena.alloc([]const u8, args.len + 1);
-        out[0] = "--write";
-        for (args, 0..) |a, i| out[1 + i] = a;
-        return .{ .args = out, .nav_alias = "", .is_nav = false };
-    }
     if (args.len == 0) {
         if (eql(action, "navigate")) {
             const a = try arena.alloc([]const u8, 1);
@@ -826,8 +800,8 @@ fn slotAction(slot: []const u8) ?[]const u8 {
         .{ .k = "o", .v = "navigate" }, .{ .k = "e", .v = "edit" },
         .{ .k = "s", .v = "explore" },  .{ .k = "y", .v = "yank" },
         .{ .k = "p", .v = "paste" },    .{ .k = "x", .v = "run" },
-        .{ .k = "w", .v = "write" },    .{ .k = "g", .v = "grep" },
-        .{ .k = "f", .v = "find" },     .{ .k = "q", .v = "quit" },
+        .{ .k = "g", .v = "grep" },     .{ .k = "f", .v = "find" },
+        .{ .k = "q", .v = "quit" },
     };
     for (map) |m| if (eql(slot, m.k)) return m.v;
     return null;
@@ -908,8 +882,8 @@ fn cmdAgent(app: *App, rest: [][]const u8) !u8 {
 
 /// agentFacts gathers the "On this machine" block: which of the topic's tools
 /// are missing, plus the alias/group inventory when the topic is about those.
-/// Everything here is cheap and non-blocking — no picker, no prompt, and no
-/// context-source `run` — because a spec is documentation, not an action.
+/// Everything here is cheap and non-blocking — no picker and no prompt —
+/// because a spec is documentation, not an action.
 fn agentFacts(app: *App, spec: *const agentdocs.Spec) !agentdocs.Facts {
     var missing: std.ArrayList([]const u8) = .empty;
     for (spec.needs_tools) |t| {
@@ -994,8 +968,7 @@ fn printUsage(app: *App) !void {
 /// commands (nix re-invoking itself for a preview pane) are skipped, and a help
 /// string with newlines continues on the next line, indented to its column.
 fn writeGrammarRows(w: *Io.Writer, comptime R: type, rows: []const R) !void {
-    // Two rows (--secret, --trust) have argument sketches three times longer
-    // than any other. Sizing the column to them would indent every description
+    // A few rows have argument sketches three times longer than any other. Sizing the column to them would indent every description
     // past half the terminal, so they overflow their column instead and push
     // only their own description right.
     const args_cap = 12;
@@ -1054,7 +1027,6 @@ test {
     _ = nav;
     _ = bin_exports;
     _ = agentdocs;
-    _ = env_zig;
     _ = grammar;
     _ = @import("png.zig"); // not imported by main.zig; reference so its tests run
     _ = @import("toml.zig"); // likewise
@@ -1181,7 +1153,7 @@ test "multicallAction: wrapper-name mapping, .exe stripping, case-fold" {
     try std.testing.expectEqualStrings("edit", multicallAction("e.exe").?);
     try std.testing.expectEqualStrings("grep", multicallAction("G").?);
     try std.testing.expectEqualStrings("find", multicallAction("C:/bin/f.exe").?);
-    try std.testing.expectEqualStrings("write", multicallAction("W.EXE").?);
+    try std.testing.expect(multicallAction("W.EXE") == null);
     // The canonical binary name is not a multicall wrapper.
     try std.testing.expect(multicallAction("nix") == null);
     try std.testing.expect(multicallAction("unknown") == null);

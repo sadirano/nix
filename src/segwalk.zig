@@ -5,7 +5,7 @@
 //! to remember. Tickets live under clients - `tasks/<client>/<ticket>` - and a
 //! ticket number is unique on its own, so `o t:1@tasks` has exactly one right
 //! answer even though it never says which client. The directory tree is the
-//! lookup table, so no context source is needed:
+//! lookup table:
 //!
 //!     [[contexts]]
 //!     segment = "t"
@@ -17,16 +17,15 @@
 //! it is bounded by a depth (`depth = N` on the context, default 4), by a
 //! budget of folders opened, and by never descending into a match. `${name=GLOB}` as a whole component is a CAPTURE: it matches
 //! like GLOB and binds what it matched to `name`, which then reaches the child
-//! environment exactly as a context source's variables do - landing in a
-//! ticket also tells the shell which client it belongs to.
+//! environment - landing in a ticket also tells the shell which client it
+//! belongs to.
 //!
-//! The answer is a property of the disk, the way a source's menu is a property
-//! of its output: one match navigates, several become the same picker a source
-//! with several candidates opens, none is an error naming the pattern. A
+//! The answer is a property of the disk: one match navigates, several become a
+//! picker, none is an error naming the pattern. A
 //! segment used WITHOUT its value (`o t@tasks`) matches its own `${t}` as `*`,
 //! so the question "which ticket?" gets every ticket as the menu.
 //!
-//! Nothing here executes anything, so unlike a `run` line it needs no approval:
+//! Nothing here executes anything, so it needs no approval:
 //! a template is data. Only real directories match - a symlink or junction is
 //! not followed, so a match can never lead out of the alias through a link the
 //! guard never saw - and a leading `.` is never matched by `*`, as in a shell,
