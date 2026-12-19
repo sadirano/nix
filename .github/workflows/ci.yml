@@ -20,9 +20,19 @@ jobs:
           # version rather than falling back to "0.0.0".
           fetch-depth: 0
 
+      # Zig compiles its build tool for the host CPU model, so a cached copy
+      # from a runner with another model is rebuilt. The model goes into the
+      # cache key so each run restores a cache built on the same model.
+      - id: cpu
+        run: |
+          $model = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
+          Write-Host "CPU: $model"
+          "key=$($model -replace '[^A-Za-z0-9]+', '-')" >> $env:GITHUB_OUTPUT
+
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+          cache-key: ${{ steps.cpu.outputs.key }}
 
       # The harness shells out to rg and fd. Without them those checks skip,
       # which is how a green pre-push run and a red CI run stopped contradicting
@@ -50,9 +60,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Cache key per CPU model; see the Windows job.
+      - id: cpu
+        run: |
+          model=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)
+          echo "CPU: $model"
+          echo "key=$(printf '%s' "$model" | tr -cs 'A-Za-z0-9' '-')" >> "$GITHUB_OUTPUT"
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+          cache-key: ${{ steps.cpu.outputs.key }}
       # The harness shells out to rg and fd, and treats a missing tool as a
       # failure (see the Windows job). Ubuntu packages fd as `fdfind`.
       - name: Install ripgrep and fd
