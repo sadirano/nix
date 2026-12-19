@@ -83,7 +83,7 @@ nix has exactly three ideas:
    Anything in the *project* column arrived from someone else's repo, so it
    must be approved before it runs (see [the trust model](#the-trust-model-in-one-page)).
 
-One binary serves every command: `o`, `e`, `s`, `y`, `p`, `w`, `x`, `g`, `f`, `q` are
+One binary serves every command: `o`, `e`, `s`, `y`, `p`, `x`, `g`, `f`, `q` are
 all copies of `nix.exe` in `~/.nix/bin` that know their name. `nix` itself is
 the long form and the system-command entry point (`nix --list`, `nix --doctor`).
 

@@ -18,8 +18,6 @@ const provenance = @import("provenance.zig");
 const env_zig = @import("env.zig");
 const interrupt = @import("interrupt.zig");
 const compose = @import("compose.zig");
-const jobs = @import("jobs.zig");
-const jobrun = @import("jobrun.zig");
 
 const App = app_zig.App;
 const resolveAliasPath = resolve.resolveAliasPath;
@@ -208,9 +206,6 @@ pub fn cmdExport(app: *App, name: []const u8, alias: []const u8, action: []const
         try app.err.print("nix: \"{s}\" runs {s} :{s}, which no longer exists - fix the [bin] line, then `nix --sync-bin`\n", .{ name, alias, action });
         return 1;
     };
-    // An exported script action is still that script action, with the same
-    // approval and run log as when invoked through its alias.
-    if (r.job != null) return runCall(app, .{ .links = &.{.{ .name = action, .args = args }} }, alias, dir, false);
     const cmd = try applyArgs(app.arena, r.command, args);
     if (!try provenance.gateAction(app, ctx_alias, dir, action, r.command, cmd, r.from_project, stripSudo(cmd) != null, .may_prompt)) return 1;
     return runAction(app, cmd, ctx_alias, dir, action, false, r.shell);
@@ -259,10 +254,7 @@ pub fn cmdHere(app: *App, argv: [][]const u8) !u8 {
             // defined machine-wide keeps meaning that everywhere.
             if (ctx_alias.len > 0) {
                 const alias_dir = (try resolveAliasPath(app, ctx_alias)) orelse return 1;
-                const local = resolveAction(app, ctx_alias, alias_dir, name) catch |e| {
-                    if (e == error.BadJob) return 1;
-                    return e;
-                };
+                const local = try resolveAction(app, ctx_alias, alias_dir, name);
                 if (local != null) {
                     const code = try runCall(app, .{ .links = &.{link} }, ctx_alias, alias_dir, false);
                     if (code != 0) return code;
@@ -357,11 +349,7 @@ fn runCall(app: *App, call: ActionCall, alias: []const u8, dir: []const u8, outs
     const chained = call.links.len > 1;
     for (call.links, 0..) |link, i| {
         const name = link.name;
-        const resolved = resolveAction(app, alias, dir, name) catch |e| {
-            if (e == error.BadJob) return 1;
-            return e;
-        };
-        const r = resolved orelse {
+        const r = (try resolveAction(app, alias, dir, name)) orelse {
             try app.err.print("nix: alias \"{s}\" has no action \":{s}\" (list with `x {s} :`)\n", .{ alias, name, alias });
             return 1;
         };
@@ -377,9 +365,7 @@ fn runCall(app: *App, call: ActionCall, alias: []const u8, dir: []const u8, outs
             try app.err.print("==> {s} :{s}\n", .{ alias, name });
             try app.err.flush();
         }
-        if (r.job) |job| if (!try jobrun.before(app, job, name)) return 1;
         const code = try runAction(app, cmd, alias, dir, name, outside, r.shell);
-        if (r.job) |job| if (!try jobrun.after(app, job, code, outside or stripSudo(cmd) != null)) return 1;
         if (code != 0) {
             if (i + 1 < call.links.len) try app.err.print("nix: :{s} failed (exit {d}) - stopping\n", .{ name, code });
             return code;
@@ -542,7 +528,6 @@ pub const Resolved = struct {
     command: []const u8,
     from_project: bool,
     shell: actions.Shell = .default,
-    job: ?jobs.Job = null,
     /// The value as the file spells it, before references and script names
     /// were expanded - what the long-form hint reads.
     written: []const u8 = "",
@@ -551,8 +536,7 @@ pub const Resolved = struct {
 /// resolveAction looks up a named action for an alias: project-local
 /// `<dir>/.nix/actions.toml` first (wins), then central
 /// `~/.nix/actions/<alias>.toml`, then the machine-wide
-/// `~/.nix/actions/_default.toml`, then alias and global script jobs.
-/// Returns null if absent.
+/// `~/.nix/actions/_default.toml`. Returns null if absent.
 ///
 /// The command comes back expanded (see compose.expandAction), so every caller - the
 /// gate included - sees what will actually run.
@@ -577,48 +561,22 @@ pub fn actionPaths(app: *App, alias: []const u8, dir: []const u8) ![]const []con
 
 /// mergedActions flattens an alias's action layers into what `x <alias> :name`
 /// resolves: project-local, then central, then machine-wide, earliest winning
-/// per name. Script jobs follow the toml layers. `include_default` drops the
-/// machine-wide toml and global jobs, which the palette does -
-/// listing a machine-wide default once per alias would bury the real rows.
-/// `with_counts` loads the run log only for a listing, never for lint.
+/// per name. `include_default` drops the machine-wide toml, which the palette
+/// does - listing a machine-wide default once per alias would bury the real
+/// rows.
 ///
 /// A layer that cannot be read contributes nothing rather than failing the
 /// whole listing: an alias on an unplugged drive costs its own project layer,
 /// not the other aliases' actions.
-pub fn mergedActions(app: *App, alias: []const u8, dir: []const u8, include_default: bool, with_counts: bool) ![]actions.Action {
+pub fn mergedActions(app: *App, alias: []const u8, dir: []const u8, include_default: bool) ![]actions.Action {
     const paths = try actionPaths(app, alias, dir);
     var merged: std.ArrayList(actions.Action) = .empty;
-    const hidden_default: []const actions.Action = if (include_default) &.{} else actions.loadFile(app.arena, app.io, paths[2]) catch &.{};
     try mergeLayers(app, if (include_default) paths else paths[0..2], &merged);
-    var ambiguous: std.ArrayList([]const u8) = .empty;
-    for (0..if (include_default) @as(usize, 2) else 1) |i| {
-        const scope = if (i == 0) alias else "_global";
-        const scanned = jobs.scan(app, scope) catch continue;
-        outer: for (scanned) |found| {
-            var job = found;
-            for (merged.items) |m| if (store.eqlFoldAscii(m.name, job.name)) continue :outer;
-            // The global palette hides _default rows, but their precedence
-            // still prevents a same-name alias job from becoming a false row.
-            for (hidden_default) |a| if (store.eqlFoldAscii(a.name, job.name)) continue :outer;
-            for (ambiguous.items) |name| if (store.eqlFoldAscii(name, job.name)) continue :outer;
-            if (jobs.collision(scanned, job.name) != null) {
-                // An ambiguous alias job also blocks a global job of that name:
-                // lookup refuses it instead of falling through to the global scope.
-                try ambiguous.append(app.arena, job.name);
-                continue;
-            }
-            job.header = jobs.readHeader(app, job) catch |e| blk: {
-                if (e == error.OutOfMemory) return e;
-                break :blk .{ .description = "(unreadable)" };
-            };
-            try merged.append(app.arena, if (with_counts) try jobs.asListingAction(app, job) else try jobs.asAction(app, job));
-        }
-    }
     return merged.items;
 }
 
-/// tomlActions is the alias's project and private toml actions, without script
-/// actions: the siblings a composed action may refer to.
+/// tomlActions is the alias's project and private toml actions: the siblings a
+/// composed action may refer to.
 pub fn tomlActions(app: *App, alias: []const u8, dir: []const u8) ![]actions.Action {
     var merged: std.ArrayList(actions.Action) = .empty;
     try mergeLayers(app, (try actionPaths(app, alias, dir))[0..2], &merged);

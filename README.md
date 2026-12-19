@@ -152,7 +152,7 @@ Editor is taken from `$EDITOR`, then `$VISUAL`, then the first of `nvim`, `vim`,
 
 `~/.nix/config.toml` holds the optional sections.
 
-`[shortcuts]` renames the built-in command functions. The keys are the built-in names (`o`, `e`, `s`, `y`, `p`, `w`, `x`, `g`, `f`, `q`); the value is the name you'd rather type:
+`[shortcuts]` renames the built-in command functions. The keys are the built-in names (`o`, `e`, `s`, `y`, `p`, `x`, `g`, `f`, `q`); the value is the name you'd rather type:
 
 ```toml
 [shortcuts]
@@ -180,7 +180,6 @@ e  = "edit"       # open the dir/file in your editor
 s  = "show"       # open the dir in the file manager
 y  = "yank"       # copy the path (or picked files)
 p  = "paste"      # save the clipboard into the dir
-w  = "write"      # capture a script action from the clipboard
 x  = "run"        # run a command / saved action
 g  = "search"     # ripgrep search under the dir
 f  = "findfile"   # fuzzy-find files under the dir
@@ -398,12 +397,6 @@ close = "stop-server"          # a .ps1 in .nix/scripts runs by bare name
 A `.ps1` in `.nix/scripts` or `~/.nix/scripts` can open an action by bare name, like a `.cmd` already could; nix supplies the `powershell -NoProfile -ExecutionPolicy Bypass -File` line, and a `.ps1` named by its path (`tools/setup.ps1`) gets the same. A relative path written with `/` (`zig-out/bin/tool.exe`) is handed to cmd with `\`, which is the only way cmd will start it. A missing target or a loop is refused before anything runs, and the approval gate sees the expanded command, so editing `:run` re-arms every action that uses it. When an action is longer than it needs to be (the PowerShell line spelled out, a sibling's command restated, `x <same alias> :name`), a run prints `nix: shorter: ...` with the short form, and `nix --doctor` lists every such action on the machine.
 
 Actions resolve from three places, most specific winning: `<alias-dir>/.nix/actions.toml` (travels with the repo) overrides `~/.nix/actions/<alias>.toml` (private, per-machine), which overrides `~/.nix/actions/_default.toml` — **machine-wide defaults** for personal cross-project actions (`claude`, `git status`, …) defined once and available via `x <any-alias> :<name>` without leaking into committed repos (`_default` is reserved; it can't be registered as an alias). A leading `:` is what marks a saved action — without it, `x <alias> <cmd>` still runs `<cmd>` literally. With no alias at all, `x :<name>` runs the machine-wide action in the current directory; when `_default.toml` has no such name and you're standing inside an alias, that alias's own `:<name>` runs instead, exactly as if you had typed `x <alias> :<name>`. A name defined machine-wide always means the machine-wide command. `e :` opens that machine-wide file (`e :<name>` opens it at that action's line, seeding a stub if the name is new); `e <alias> :` opens the project's.
-
-### Script actions
-
-A script file under the built-in `.nix` alias at `jobs/<alias>/<name>.<ext>` is a private action (`jobs/_global/` makes it available to every alias). Use `.ps1`, `.py`, `.js`, or `.cmd`; the extension picks the runner. Put `# nix: uses=1 - What it does` on the first line for a one-use handoff (`//` for JavaScript, `::` for cmd). The first run shows the script and asks for approval; only successful runs count toward `uses`.
-
-`w acme repair.ps1` saves clipboard text there without running it; `w --global report.py` saves a global action. Run it with `x acme :repair`, or open the resolved script with `e acme :repair`. `nix --clean` lists spent or stale budgeted scripts and asks before removing them. `nix --keep acme :repair` removes the use budget, leaving the script in place. See `nix --agent jobs` for the full rules.
 
 ### Actions that need administrator rights
 

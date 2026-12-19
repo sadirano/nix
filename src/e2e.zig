@@ -195,18 +195,6 @@ fn writeFile(c: *Ctx, path: []const u8, data: []const u8) !void {
     try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = path, .data = data, .flags = .{ .permissions = perms } });
 }
 
-/// Large script bodies would fill the harness's stderr pipe before it reads
-/// stdout, so those fixtures start with the same approval a console records.
-fn approveJob(c: *Ctx, home: []const u8, scope: []const u8, file: []const u8, body: []const u8) !void {
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(body, &digest, .{});
-    const hex = std.fmt.bytesToHex(digest, .lower);
-    const line = try std.fmt.allocPrint(c.arena, "100 {s}/{s} approve {s}\n", .{ scope, file, &hex });
-    const path = join(c, &.{ home, "jobs", "runs.log" });
-    const updated = try std.mem.concat(c.arena, u8, &.{ readFileOr(c, path, ""), line });
-    try writeFile(c, path, updated);
-}
-
 extern "kernel32" fn CreateFileW(
     path: [*:0]const u16,
     access: u32,
@@ -912,299 +900,6 @@ pub fn main(init: std.process.Init) !void {
         try writeFile(&c, join(&c, &.{ script_dir, "sw2literal.cmd" }), "@echo sw2-plain\r\n");
         const r = try c.run(&.{ "pa", "--run", "--", "!sw2literal" });
         c.check(r.code == 0 and hasLine(r.out, "sw2-bang") and !hasLine(r.out, "sw2-plain"), "-- preserves a command's leading bang", r);
-    }
-
-    // --- private script actions ------------------------------------------------
-    {
-        const alias_jobs = join(&c, &.{ home, "jobs", "pa" });
-        const captured = join(&c, &.{ alias_jobs, "captured.cmd" });
-        const capture_body = "@echo off\r\necho captured-ran > captured-marker.txt\r\n";
-        try writeFile(&c, clip, capture_body);
-        var capture = try c.run(&.{ "--write", "pa", "captured.cmd" });
-        c.check(capture.code == 0 and std.mem.eql(u8, readFileOr(&c, captured, ""), capture_body) and
-            std.mem.indexOf(u8, capture.out, "saved .nix/jobs/pa/captured.cmd - run it with x pa :captured") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "captured-marker.txt" })), "w captures clipboard text without running it", capture);
-        capture = try c.run(&.{ "--write", "pa", "missing" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "w needs the file extension (.ps1 .py .js .cmd) - nix never guesses the language") != null, "w refuses a name without a supported extension", capture);
-        capture = try c.run(&.{ "--write", "pa", "../escape.cmd" });
-        c.check(capture.code == 1 and !proc.pathExists(io, join(&c, &.{ home, "jobs", "escape.cmd" })), "w refuses a name that escapes the jobs scope", capture);
-        capture = try c.run(&.{ "--write", "pa", "two words.cmd" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "letters, digits") != null and
-            !proc.pathExists(io, join(&c, &.{ alias_jobs, "two words.cmd" })), "w refuses a name with a space", capture);
-        capture = try c.run(&.{ "--write", "pa", "a;b.cmd" });
-        c.check(capture.code == 1 and !proc.pathExists(io, join(&c, &.{ alias_jobs, "a;b.cmd" })), "w refuses a name with shell syntax", capture);
-        capture = try c.run(&.{ "--write", "unregistered", "stray.cmd" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "unknown alias") != null and
-            !proc.pathExists(io, join(&c, &.{ home, "jobs", "unregistered" })), "w requires a registered alias", capture);
-        capture = try c.run(&.{ "--write", "pa", "captured.py" });
-        c.check(capture.code == 1 and !proc.pathExists(io, join(&c, &.{ alias_jobs, "captured.py" })) and
-            std.mem.eql(u8, readFileOr(&c, captured, ""), capture_body), "w refuses an existing basename with another extension", capture);
-        try writeFile(&c, clip, "");
-        capture = try c.run(&.{ "--write", "pa", "empty.cmd" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "clipboard is empty") != null and
-            !proc.pathExists(io, join(&c, &.{ alias_jobs, "empty.cmd" })), "w refuses an empty clipboard", capture);
-        try writeFile(&c, clip, "@echo off\r\necho global-captured\r\n");
-        if (c.windowsOnly("w multicall wrapper captures a global script")) {
-            const real_exe = c.exe;
-            const w_exe = join(&c, &.{ root, "w.exe" });
-            try writeFile(&c, w_exe, try Io.Dir.cwd().readFileAlloc(io, real_exe, arena, .unlimited));
-            c.exe = w_exe;
-            capture = try c.run(&.{ "--global", "globalcaptured.cmd" });
-            c.exe = real_exe;
-        } else {
-            capture = try c.run(&.{ "--write", "--global", "globalcaptured.cmd" });
-        }
-        c.check(capture.code == 0 and std.mem.indexOf(u8, capture.out, "x <any alias> :globalcaptured") != null and
-            std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ home, "jobs", "_global", "globalcaptured.cmd" }), ""), "global-captured") != null, "w --global saves in the shared script scope", capture);
-        try c.env.put("NIX_E2E_TTY", "0");
-        capture = try c.run(&.{ "pa", "--run", ":captured" });
-        c.check(capture.code == 1 and std.mem.indexOf(u8, capture.err, "is a script action nobody has approved yet") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "captured-marker.txt" })), "a captured script refuses to run without a console", capture);
-        try c.env.put("NIX_E2E_TTY", "1");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "echoargs.cmd" }), ":: nix: - Echo job arguments\r\n@echo off\r\necho job=%*\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "hello.cmd" }), ":: nix: uses=1 - Shadowed helper\r\n@echo job-shadow\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "defonly.cmd" }), "@echo default-shadow\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "seed.ps1" }), "# nix: uses=2 - Re-seed the ladder\nWrite-Output \"ps1 $args\"\n");
-        try writeFile(&c, join(&c, &.{ home, "jobs", "_global", "fromglobal.cmd" }), ":: nix: uses=3 - Global helper\r\n@echo off\r\necho global-job\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "check.ps1" }), "Write-Output wrong\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "check.py" }), "print('wrong')\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "bad.cmd" }), ":: nix: uses=0\r\n@echo off\r\necho ran > bad-job-marker.txt\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "permanent.py" }), "# nix: - Permanent helper\nprint('listed')\n");
-        // Past the 4096-byte header read: an ordinary comment that long is still
-        // a script with no header, and only a declaration that long refuses.
-        const longcomment_body = ":: " ++ &@as([4200]u8, @splat('a')) ++ "\r\n@echo long-comment-ok\r\n";
-        const longbang_body = "#!x\r\n:: " ++ &@as([4200]u8, @splat('a')) ++ "\r\n@echo long-bang-ok\r\n";
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longcomment.cmd" }), longcomment_body);
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longbang.cmd" }), longbang_body);
-        try approveJob(&c, home, "pa", "longcomment.cmd", longcomment_body);
-        try approveJob(&c, home, "pa", "longbang.cmd", longbang_body);
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longdecl.cmd" }), ":: nix: - " ++ &@as([4200]u8, @splat('a')) ++ "\r\n@echo off\r\necho ran > longdecl-marker.txt\r\n");
-        // Undecided at the bound: padding before `nix:`, the token cut by the
-        // bound, and a shebang that fills the read before line two starts.
-        try writeFile(&c, join(&c, &.{ alias_jobs, "padded.cmd" }), "::" ++ &@as([4200]u8, @splat(' ')) ++ "nix: uses=0\r\necho ran > padded-marker.txt\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "cuttoken.cmd" }), "::" ++ &@as([4092]u8, @splat(' ')) ++ "nix: uses=0\r\necho ran > cuttoken-marker.txt\r\n");
-        try writeFile(&c, join(&c, &.{ alias_jobs, "longshebang.cmd" }), "#!" ++ &@as([4200]u8, @splat('x')) ++ "\r\n:: nix: uses=0\r\necho ran > longshebang-marker.txt\r\n");
-        var r = try c.run(&.{ "pa", "--run", ":" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "[job] Echo job arguments") != null and
-            std.mem.indexOf(u8, r.out, "[once 0/2] Re-seed the ladder") != null and
-            std.mem.indexOf(u8, r.out, "[job] Permanent helper") != null, "script jobs list with permanent and once descriptions", r);
-        c.check(std.mem.indexOf(u8, r.err, "nix: jobs/pa/hello.cmd is shadowed by :hello from a toml file") != null and
-            hasRow(r.out, ":hello"), "listing reports a job shadowed by toml", r);
-        r = try c.run(&.{ "--no-prompt", "--actions" });
-        c.check(r.code == 0 and hasRow(r.out, "pa") and std.mem.indexOf(u8, r.out, ":echoargs") != null and
-            std.mem.indexOf(u8, r.out, ":fromglobal") == null and
-            std.mem.indexOf(u8, r.out, ":defonly") == null, "global palette includes alias jobs but hides global and default-shadowed jobs", r);
-        r = try c.run(&.{ "pa", "--run", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "from-project") != null and
-            std.mem.indexOf(u8, r.out, "job-shadow") == null, "a toml action wins over a same-name job", r);
-        r = try c.run(&.{ "pa", "--run", ":check" });
-        c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "nix: jobs/pa has check.ps1 and check.py - keep one") != null, "duplicate job basenames refuse deterministically", r);
-        r = try c.run(&.{ "pa", "--run", ":bad" });
-        c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "bad nix: header") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "bad-job-marker.txt" })), "a malformed job header refuses before running", r);
-        r = try c.run(&.{"--doctor"});
-        c.check(std.mem.indexOf(u8, r.out, "jobs/pa/hello.cmd is shadowed") != null and
-            std.mem.indexOf(u8, r.out, "jobs/pa/bad.cmd: bad nix: header") != null and
-            std.mem.indexOf(u8, r.out, "jobs/pa has check.ps1 and check.py") != null, "doctor reports shadowed, malformed and duplicate script actions", r);
-        r = try c.run(&.{ "--keep", "pa", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "jobs/pa/hello.cmd") != null and
-            std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ alias_jobs, "hello.cmd" }), ""), "nix: - Shadowed helper") != null, "--keep finds a shadowed script through its script tiers", r);
-        r = try c.run(&.{ "--keep", "pa", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "nix: :hello is already permanent") != null, "--keep reports an already permanent script", r);
-        r = try c.run(&.{ "--keep", "pa", ":missing-job" });
-        c.check(r.code == 1, "--keep fails when neither script tier has the name", r);
-        // These two RUN a .cmd, so they need cmd; the refusals below never
-        // start a runtime and hold everywhere.
-        if (c.windowsOnly("a long ordinary first comment still runs")) {
-            r = try c.run(&.{ "pa", "--run", ":longcomment" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "long-comment-ok") != null, "a first comment longer than the header read is no header, not a bad one", r);
-            r = try c.run(&.{ "pa", "--run", ":longbang" });
-            c.check(std.mem.indexOf(u8, r.out, "long-bang-ok") != null and std.mem.indexOf(u8, r.err, "bad nix: header") == null, "the same holds for a long comment on the line after a shebang", r);
-        }
-        inline for (.{ "padded", "cuttoken", "longshebang" }) |name| {
-            r = try c.run(&.{ "pa", "--run", ":" ++ name });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "header exceeds 4096 bytes") != null and
-                !proc.pathExists(io, join(&c, &.{ pa, name ++ "-marker.txt" })), "an undecided header at the read bound refuses: " ++ name, r);
-        }
-        r = try c.run(&.{ "pa", "--run", ":longdecl" });
-        c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "header exceeds 4096 bytes") != null and
-            !proc.pathExists(io, join(&c, &.{ pa, "longdecl-marker.txt" })), "a nix: declaration longer than the header read refuses", r);
-
-        if (c.windowsOnly("Windows script jobs run through cmd and PowerShell")) {
-            const log_path = join(&c, &.{ home, "jobs", "runs.log" });
-            const budget_path = join(&c, &.{ alias_jobs, "budget.cmd" });
-            const budget_body = ":: nix: uses=1 - Spend once\r\n@echo off\r\necho budget-ran\r\n";
-            try writeFile(&c, budget_path, budget_body);
-            const central_pa = join(&c, &.{ home, "actions", "pa.toml" });
-            const central_base = "[actions]\nhello = \"echo from-central\"\nonly = \"echo central-only\"\n";
-            try writeFile(&c, central_pa, central_base ++ "wrapper = \":budget\"\n");
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "pa", "--run", ":wrapper" });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, ":wrapper refers to :budget, a script action - run it directly with x pa :budget") != null and
-                std.mem.indexOf(u8, r.out, "budget-ran") == null and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd start") == null, "a toml reference to a script job refuses before execution", r);
-            try writeFile(&c, central_pa, central_base);
-            r = try c.run(&.{ "pa", "--run", ":budget" });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "is a script action nobody has approved yet") != null and
-                std.mem.indexOf(u8, r.out, "budget-ran") == null and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd start") == null, "an unapproved job refuses without a console and leaves no start", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-            r = try c.runAnswering(&.{ "pa", "--run", ":budget" }, "n\n");
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.out, "budget-ran") == null and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd approve ") == null, "declining the script review records no approval and runs nothing", r);
-            r = try c.runAnswering(&.{ "pa", "--run", ":budget" }, "y\n");
-            c.check(r.code == 0 and hasLine(r.out, "budget-ran") and
-                std.mem.indexOf(u8, r.err, budget_path) != null and std.mem.indexOf(u8, r.err, budget_body) != null and
-                std.mem.indexOf(u8, r.err, "run it? [y/N]") != null, "first job run shows its full content and asks", r);
-            var log = readFileOr(&c, log_path, "");
-            c.check(std.mem.count(u8, log, "pa/budget.cmd approve ") == 1 and
-                std.mem.count(u8, log, "pa/budget.cmd start\n") == 1 and
-                std.mem.count(u8, log, "pa/budget.cmd ok\n") == 1, "an approved successful job records approval, start and ok", null);
-            r = try c.run(&.{ "pa", "--run", ":" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "[spent 1/1] Spend once") != null and
-                std.mem.indexOf(u8, r.out, "[once 0/2] Re-seed the ladder") != null, "listing shows once and spent counts", r);
-            r = try c.run(&.{ "pa", "--run", ":budget" });
-            c.check(r.code == 0 and hasLine(r.out, "budget-ran") and
-                std.mem.indexOf(u8, r.err, "nix: :budget is spent (1/1); nix --clean removes it") != null, "a spent job warns but still runs", r);
-
-            const spaced_body = ":: nix: uses=1 - Spaced job\r\n@echo off\r\necho spaced-job-ran\r\n";
-            try writeFile(&c, join(&c, &.{ alias_jobs, "two words.cmd" }), spaced_body);
-            r = try c.runAnswering(&.{ "pa", "--run", ":two words" }, "y\n");
-            c.check(r.code == 0 and hasLine(r.out, "spaced-job-ran") and
-                std.mem.indexOf(u8, r.err, "run it? [y/N]") != null, "a spaced script job is approved and runs", r);
-            r = try c.run(&.{ "pa", "--run", ":" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "[spent 1/1] Spaced job") != null, "a spaced job lists as spent after one run", r);
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "pa", "--run", ":two words" });
-            c.check(r.code == 0 and hasLine(r.out, "spaced-job-ran") and
-                std.mem.indexOf(u8, r.err, "run it?") == null and
-                std.mem.count(u8, readFileOr(&c, log_path, ""), "pa/two words.cmd approve ") == 1, "a spaced job reuses approval without a console", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-
-            const fail_path = join(&c, &.{ alias_jobs, "failjob.cmd" });
-            try writeFile(&c, fail_path, "@echo off\r\nexit /b 7\r\n");
-            r = try c.runAnswering(&.{ "pa", "--run", ":failjob" }, "y\n");
-            log = readFileOr(&c, log_path, "");
-            c.check(r.code == 7 and std.mem.count(u8, log, "pa/failjob.cmd start\n") == 1 and
-                std.mem.count(u8, log, "pa/failjob.cmd ok\n") == 0, "a failed job records start but no use", r);
-
-            try writeFile(&c, budget_path, ":: nix: uses=1 - Spend once\r\n@echo off\r\necho edited-budget-ran\r\n");
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "pa", "--run", ":budget" });
-            c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "nobody has approved yet") != null and
-                std.mem.indexOf(u8, r.out, "edited-budget-ran") == null, "editing an approved job re-arms confirmation without clearing uses", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-
-            r = try c.runAnswering(&.{ "pa", "--run", ":echoargs", "first", "second" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "job=first second") and
-                std.mem.indexOf(u8, r.err, "nix: shorter:") == null, "a .cmd job runs with appended arguments and no lint hint", r);
-            r = try c.runAnswering(&.{ "pa", "--run", ":seed", "now" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "ps1 now"), "a .ps1 job runs through PowerShell", r);
-            r = try c.runAnswering(&.{ "pa", "--run", ":fromglobal" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "global-job"), "a global script job runs from an alias", r);
-            r = try c.run(&.{ "pb", "--run", ":fromglobal" });
-            c.check(r.code == 0 and hasLineFold(r.out, "global-job") and
-                std.mem.indexOf(u8, r.err, "run it?") == null and
-                std.mem.count(u8, readFileOr(&c, log_path, ""), "_global/fromglobal.cmd ok\n") == 2, "a global job shares approval and uses across aliases", r);
-            try c.env.put("NIX_E2E_TTY", "0");
-            r = try c.run(&.{ "--keep", "pa", ":fromglobal" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "jobs/_global/fromglobal.cmd") != null and
-                std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ home, "jobs", "_global", "fromglobal.cmd" }), ""), "nix: - Global helper") != null, "--keep uses the global script tier when the alias tier has no match", r);
-            r = try c.run(&.{ "pb", "--run", ":fromglobal" });
-            c.check(r.code == 0 and hasLineFold(r.out, "global-job") and std.mem.indexOf(u8, r.err, "run it?") == null, "a kept global script carries approval across aliases", r);
-
-            try writeFile(&c, central_pa, central_base ++ "budget = \"echo shadow\"\n");
-            r = try c.run(&.{"--clean"});
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "pa/budget.cmd  spent") != null and
-                std.mem.indexOf(u8, r.out, "pa/two words.cmd  spent") != null and
-                proc.pathExists(io, budget_path) and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd ok") != null, "--clean lists shadowed candidates without a console and changes nothing", r);
-            r = try c.run(&.{"--doctor"});
-            c.check(std.mem.indexOf(u8, r.out, "script actions waiting for nix --clean") != null and
-                std.mem.indexOf(u8, r.out, "jobs/pa/budget.cmd is shadowed") != null, "doctor reports a spent shadowed script waiting for clean", r);
-            r = try c.run(&.{ "--keep", "pa", ":two words" });
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "jobs/pa/two words.cmd") != null and
-                std.mem.indexOf(u8, readFileOr(&c, join(&c, &.{ alias_jobs, "two words.cmd" }), ""), "nix: - Spaced job") != null, "--keep removes the budget and prints the changed script", r);
-            r = try c.run(&.{ "pa", "--run", ":" });
-            c.check(std.mem.indexOf(u8, r.out, "[job] Spaced job") != null, "--keep changes a once action into a permanent job", r);
-            r = try c.run(&.{ "pa", "--run", ":two words" });
-            c.check(r.code == 0 and hasLine(r.out, "spaced-job-ran") and std.mem.indexOf(u8, r.err, "run it?") == null, "--keep carries the old approval to nix's own rewrite", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-            r = try c.runAnswering(&.{"--clean"}, "y\n");
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.err, "delete these 1? [y/N]") != null and
-                !proc.pathExists(io, budget_path) and proc.pathExists(io, join(&c, &.{ alias_jobs, "two words.cmd" })) and
-                std.mem.indexOf(u8, readFileOr(&c, log_path, ""), "pa/budget.cmd") == null, "--clean confirms once, deletes only candidates and prunes their log lines", r);
-            try writeFile(&c, central_pa, central_base);
-
-            const locked_path = join(&c, &.{ alias_jobs, "locked.cmd" });
-            try writeFile(&c, locked_path, ":: nix: - Alias locked job\r\n@echo alias-locked\r\n");
-            try writeFile(&c, join(&c, &.{ home, "jobs", "_global", "locked.cmd" }), ":: nix: - Global locked substitute\r\n@echo global-locked\r\n");
-            if (comptime proc.is_windows) {
-                const locked = try openExclusive(&c, locked_path);
-                defer std.os.windows.CloseHandle(locked);
-                const duplicate_member = try openExclusive(&c, join(&c, &.{ alias_jobs, "check.ps1" }));
-                defer std.os.windows.CloseHandle(duplicate_member);
-
-                r = try c.run(&.{ "pa", "--run", ":echoargs", "still", "runs" });
-                c.check(r.code == 0 and hasLineFold(r.out, "job=still runs"), "an unreadable sibling does not stop an unrelated job", r);
-                r = try c.run(&.{ "pa", "--run", ":" });
-                c.check(r.code == 0 and hasRow(r.out, ":echoargs") and hasRow(r.out, ":locked") and
-                    std.mem.indexOf(u8, r.out, "[job] (unreadable)") != null and
-                    std.mem.indexOf(u8, r.out, locked_path) != null and
-                    std.mem.indexOf(u8, r.out, "Global locked substitute") == null, "an unreadable job lists in its alias scope without yielding to global", r);
-                r = try c.run(&.{ "pa", "--run", ":check" });
-                c.check(r.code == 1 and std.mem.indexOf(u8, r.err, "nix: jobs/pa has check.ps1 and check.py - keep one") != null, "an unreadable duplicate member still gets the collision diagnostic", r);
-                r = try c.run(&.{ "pa", "--run", ":locked" });
-                const read_prefix = try std.fmt.allocPrint(c.arena, "nix: {s}: cannot read (", .{locked_path});
-                c.check(r.code == 1 and std.mem.indexOf(u8, r.err, read_prefix) != null and
-                    std.mem.indexOf(u8, r.out, "global-locked") == null, "executing an unreadable job fails without global fallback", r);
-            }
-
-            const spaced_home = join(&c, &.{ root, "home with space" });
-            try c.env.put("NIX_HOME", spaced_home);
-            const registered = try c.run(&.{ "sp", pa });
-            c.check(registered.code == 0, "an alias registers under a spaced NIX_HOME", registered);
-            try writeFile(&c, join(&c, &.{ spaced_home, "jobs", "sp", "spaced.cmd" }), "@echo off\r\necho spaced-home-job\r\n");
-            r = try c.runAnswering(&.{ "sp", "--run", ":spaced" }, "y\n");
-            c.check(r.code == 0 and hasLineFold(r.out, "spaced-home-job"), "a script job runs from a NIX_HOME containing a space", r);
-            try c.env.put("NIX_HOME", home);
-        }
-        const self_job = join(&c, &.{ home, "jobs", ".nix", "sw2keep.cmd" });
-        try writeFile(&c, self_job, ":: nix: uses=1 - Self keep\r\n@echo off\r\n");
-        const kept = try c.run(&.{ "--keep", ".NIX", ":sw2keep" });
-        c.check(kept.code == 0 and std.mem.indexOf(u8, readFileOr(&c, self_job, ""), "uses=1") == null and
-            std.mem.indexOf(u8, kept.out, "sw2keep.cmd") != null, "--keep accepts the self alias case-insensitively", kept);
-        try Io.Dir.cwd().deleteTree(io, join(&c, &.{ home, "jobs", ".nix" }));
-        // Later palette and editor checks start from an empty action store.
-        try Io.Dir.cwd().deleteTree(io, alias_jobs);
-        try Io.Dir.cwd().deleteTree(io, join(&c, &.{ home, "jobs", "_global" }));
-    }
-
-    // A scope that names a directory elsewhere must never be opened by clean.
-    {
-        const foreign = join(&c, &.{ root, "outside-jobs" });
-        const foreign_script = join(&c, &.{ foreign, "foreign.cmd" });
-        const linked = join(&c, &.{ home, "jobs", "linked" });
-        try writeFile(&c, foreign_script, ":: nix: uses=1\r\n@echo outside\r\n");
-        try writeFile(&c, join(&c, &.{ home, "jobs", "runs.log" }), "100 linked/foreign.cmd ok\n");
-        if (c.windowsOnly("a junction scope is not followed by --clean")) {
-            const mk = try c.runCommand(&.{ "cmd", "/c", "mklink", "/J", linked, foreign }, null);
-            c.check(mk.code == 0, "the --clean junction fixture is created", mk);
-            if (mk.code == 0) {
-                try c.env.put("NIX_E2E_TTY", "0");
-                const r = try c.run(&.{"--clean"});
-                c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "nothing to clean") != null and
-                    proc.pathExists(io, foreign_script), "--clean skips a junction scope", r);
-                try c.env.put("NIX_E2E_TTY", "1");
-            }
-        } else {
-            try Io.Dir.cwd().symLink(io, foreign, linked, .{ .is_directory = true });
-            try c.env.put("NIX_E2E_TTY", "0");
-            const r = try c.run(&.{"--clean"});
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "nothing to clean") != null and
-                proc.pathExists(io, foreign_script), "--clean skips a symlink scope", r);
-            try c.env.put("NIX_E2E_TTY", "1");
-        }
     }
 
     // --- provenance gate (cloned actions and scripts) --------------------------
@@ -2198,21 +1893,9 @@ pub fn main(init: std.process.Init) !void {
         const fake_editor = join(&c, &.{ root, "fakeed.cmd" });
         try writeFile(&c, fake_editor, "@echo off\r\necho EDITARGS %*\r\n");
         try c.env.put("EDITOR", fake_editor);
-        const edit_job = join(&c, &.{ home, "jobs", "pa", "editjob.cmd" });
-        const shadowed_edit_job = join(&c, &.{ home, "jobs", "pa", "hello.cmd" });
-        try writeFile(&c, edit_job, "@echo off\r\n");
-        try writeFile(&c, shadowed_edit_job, "@echo off\r\n");
         c.exe = e_exe;
-        var r = try c.run(&.{ "pa", ":editjob" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "EDITARGS") != null and
-            std.ascii.findIgnoreCase(r.out, edit_job) != null, "e <alias> :<job> opens the script chosen by run resolution", r);
-        r = try c.run(&.{ "pa", ":editjob", "notes.txt" });
-        c.check(r.code == 0 and std.ascii.findIgnoreCase(r.out, edit_job) != null and std.mem.indexOf(u8, r.out, "notes.txt") != null and
-            std.mem.indexOf(u8, r.out, ":editjob") == null, "e <alias> :<job> with more files opens the script and the rest", r);
-        r = try c.run(&.{ "pa", ":hello" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "EDITARGS :hello") != null, "e leaves a toml action's name unchanged when it shadows a script", r);
-        try Io.Dir.cwd().deleteFile(io, edit_job);
-        try Io.Dir.cwd().deleteFile(io, shadowed_edit_job);
+        var r = try c.run(&.{ "pa", ":hello" });
+        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "EDITARGS :hello") != null, "e passes a toml action's name to the editor unchanged", r);
         const def_actions = join(&c, &.{ home, "actions", "_default.toml" });
         const before = readFileOr(&c, def_actions, "");
         r = try c.run(&.{":brandnew"});
@@ -2844,12 +2527,14 @@ pub fn main(init: std.process.Init) !void {
         try Io.Dir.cwd().deleteFile(io, guide);
         r = try c.run(&.{"--sync"});
         c.check(r.code == 0 and std.mem.indexOf(u8, readFileOr(&c, guide, ""), "# nix directory aliases - agent guide") != null, "--sync recreates a missing agent guide", r);
-        c.check(std.mem.indexOf(u8, readFileOr(&c, guide, ""), "nix --agent jobs") != null and
-            std.mem.indexOf(u8, readFileOr(&c, guide, ""), "# nix: uses=N") != null, "the generated guide teaches script handoffs", r);
-        if (c.windowsOnly("--sync installs the w wrapper and records its name")) {
+        if (c.windowsOnly("--sync drops a w wrapper an earlier sync installed")) {
             const manifest = join(&c, &.{ home, "wrappers.toml" });
-            c.check(proc.pathExists(io, join(&c, &.{ home, "bin", "w.exe" })) and
-                std.mem.indexOf(u8, readFileOr(&c, manifest, ""), "w = 'w'") != null, "--sync installs w.exe and records w in wrappers.toml", r);
+            const w_exe = join(&c, &.{ home, "bin", "w.exe" });
+            try writeFile(&c, w_exe, try Io.Dir.cwd().readFileAlloc(io, c.exe, arena, .unlimited));
+            try writeFile(&c, manifest, try std.mem.concat(arena, u8, &.{ readFileOr(&c, manifest, ""), "w = 'w'\n" }));
+            r = try c.run(&.{"--sync"});
+            c.check(r.code == 0 and !proc.pathExists(io, w_exe) and
+                std.mem.indexOf(u8, readFileOr(&c, manifest, ""), "w = 'w'") == null, "--sync removes w.exe and forgets w in wrappers.toml", r);
         }
     }
 
