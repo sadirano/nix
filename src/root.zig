@@ -25,8 +25,6 @@ pub const hold = @import("hold.zig");
 pub const png = @import("png.zig");
 pub const winpath = @import("winpath.zig");
 pub const compose = @import("compose.zig");
-pub const ignore = @import("ignore.zig");
-pub const walk = @import("walk.zig");
 pub const glean_pick = @import("glean_pick.zig");
 
 test {

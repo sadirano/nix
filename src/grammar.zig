@@ -37,7 +37,6 @@ pub const SystemVerb = enum {
     version,
     help,
     preview,
-    walk,
     rga_preview,
     search_producer,
 };
@@ -120,7 +119,6 @@ pub const system = [_]System{
     .{ .flags = &.{ "--help", "-h" }, .verb = .help, .help = "show this help", .spec = "" },
     // nix re-invoking itself for an fzf preview pane. Not user grammar.
     .{ .flags = &.{"--preview"}, .verb = .preview, .help = "", .spec = "", .visibility = .internal },
-    .{ .flags = &.{"--walk"}, .verb = .walk, .args = "[dir]", .help = "", .spec = "", .visibility = .internal },
     .{ .flags = &.{"--rga-preview"}, .verb = .rga_preview, .help = "", .spec = "", .visibility = .internal },
     .{ .flags = &.{"--search-producer"}, .verb = .search_producer, .help = "", .spec = "", .visibility = .internal },
 };
