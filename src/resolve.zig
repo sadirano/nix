@@ -8,7 +8,6 @@ const app_zig = @import("app.zig");
 const store = @import("store.zig");
 const segments = @import("segments.zig");
 const segwalk = @import("segwalk.zig");
-const context = @import("context.zig");
 const run_zig = @import("run.zig");
 const picker = @import("picker.zig");
 const proc = @import("proc.zig");
@@ -207,21 +206,16 @@ pub fn resolveAliasPath(app: *App, name: []const u8) !?[]const u8 {
 }
 
 /// SegLookup is the variable-resolution context for a source-template, highest
-/// priority first: the inline value (bound to the segment's param), variables a
-/// `run` source produced, the process environment, then the block's static
-/// [contexts.vars] as the last-resort default.
+/// priority first: the inline value (bound to the segment's param), the process
+/// environment, then the block's static [contexts.vars] as the last-resort
+/// default.
 const SegLookup = struct {
     app: *App,
     cd: *const segments.ContextDef,
     ps: segments.ParsedSegment,
     param: []const u8,
-    /// Variables a `run` source returned. Highest precedence after the inline
-    /// value: the script was asked the question, its answer wins over a static
-    /// default in [contexts.vars] and over an unrelated same-named env var.
-    produced: []const segments.Var = &.{},
     fn get(self: SegLookup, name: []const u8) ?[]const u8 {
         if (self.ps.has_value and std.mem.eql(u8, name, self.param)) return self.ps.value;
-        for (self.produced) |kv| if (std.mem.eql(u8, kv.key, name)) return kv.value;
         // The environment outranks [contexts.vars] so a value can be overridden
         // per shell without editing config. The cost is real and deliberate: a
         // variable left over in your environment silently changes where you
@@ -330,55 +324,19 @@ test "selectedIndex maps a picked row back to its block, and refuses anything el
     try std.testing.expect(selectedIndex("5\trow", 2) == null);
 }
 
-/// A `run` or `uses` source runs after the inline value is known and before the
-/// template expands. Its variables feed the template and app.ctx_vars for
-/// aliasRunEnv. A null `at` checks a wildcard without walking directories.
+/// evalSegment expands one segment's template into its path fragment. A null
+/// `at` checks a wildcard without walking directories.
 fn evalSegment(
     app: *App,
     cd: *const segments.ContextDef,
-    producers: []const segments.ProducerDef,
     ps: segments.ParsedSegment,
-    alias: []const u8,
-    dir: []const u8,
     at: ?[]const u8,
 ) ![]const u8 {
     const param = if (cd.param.len > 0) cd.param else cd.segment;
-    var lk: SegLookup = .{ .app = app, .cd = cd, .ps = ps, .param = param };
-
-    // An inline `run` wins over `uses`, so a command written here is never
-    // silently ignored in favour of a producer.
-    const src: ?context.Source = if (cd.run.len > 0)
-        try context.fromContext(app.arena, cd)
-    else if (cd.uses.len > 0) blk: {
-        const p = segments.lookupProducer(producers, cd.uses) orelse {
-            try app.err.print("nix: segment \"{s}\": unknown producer \"{s}\"\n", .{ cd.segment, cd.uses });
-            try app.err.writeAll("  (declare it as a [[producers]] block, e.g. in ~/.nix/segments.toml)\n");
-            return error.ContextSourceFailed;
-        };
-        break :blk try context.fromProducer(app.arena, p, cd);
-    } else null;
-
-    if (src) |s| {
-        // Pre-script vars, split by precedence: the inline value outranks the
-        // environment, [contexts.vars] falls below it. Deliberately excludes
-        // another segment's output — chained-segment sharing stays in issue #3.
-        var high: std.ArrayList(segments.Var) = .empty;
-        // The segment's own parameter resolves to EMPTY when the segment came
-        // without one, rather than being unresolved. Any other missing name is
-        // still an error: this one is known-optional by construction, and since
-        // candidate menus (#19) that absence is the question - `o ticket@acme`
-        // asks the source what the options are, and a `run = "tickets ${ticket}"`
-        // that refused to expand would make the menu unreachable.
-        try high.append(app.arena, .{ .key = param, .value = if (ps.has_value) ps.value else "" });
-        const cands = (try context.run(app, s, cd, alias, dir, ps, high.items, cd.vars.items)) orelse
-            return error.ContextSourceFailed;
-        const pick = (try pickCandidate(app, cd, ps, cands, false)) orelse return error.ContextSourceFailed;
-        const produced = cands[pick].vars;
-        lk.produced = produced;
-        var merged: std.ArrayList(segments.Var) = .empty;
-        try merged.appendSlice(app.arena, app.ctx_vars);
-        try merged.appendSlice(app.arena, produced);
-        app.ctx_vars = merged.items;
+    const lk: SegLookup = .{ .app = app, .cd = cd, .ps = ps, .param = param };
+    if (cd.removed.len > 0) {
+        try app.err.print("nix: segment \"{s}\": `{s}` (context sources) was removed; give it a source-template instead ({s})\n", .{ cd.segment, cd.removed, cd.origin });
+        return error.ContextSourceFailed;
     }
 
     if (cd.source_template.len > 0 and segwalk.isWild(cd.source_template)) return wildFragment(app, cd, lk, at);
@@ -387,8 +345,8 @@ fn evalSegment(
     return "";
 }
 
-fn checkedFragment(app: *App, cd: *const segments.ContextDef, producers: []const segments.ProducerDef, ps: segments.ParsedSegment, alias: []const u8, dir: []const u8, at: ?[]const u8) !?[]const u8 {
-    const fragment = evalSegment(app, cd, producers, ps, alias, dir, at) catch |e| {
+fn checkedFragment(app: *App, cd: *const segments.ContextDef, ps: segments.ParsedSegment, at: ?[]const u8) !?[]const u8 {
+    const fragment = evalSegment(app, cd, ps, at) catch |e| {
         if (e != error.ContextSourceFailed) try app.err.print("nix: segment \"{s}\": {s}\n", .{ ps.name, @errorName(e) });
         return null;
     };
@@ -458,7 +416,7 @@ fn wildFragment(app: *App, cd: *const segments.ContextDef, lk: SegLookup, at: ?[
         try app.err.print("nix: segment \"{s}\": pattern \"{s}\" escaped its alias\n", .{ cd.segment, shown.items });
         return error.ContextSourceFailed;
     }
-    var lim: segwalk.Limits = .{ .cap = context.max_candidates };
+    var lim: segwalk.Limits = .{ .cap = segments.max_candidates };
     if (cd.depth.len > 0) {
         const d = std.fmt.parseInt(usize, cd.depth, 10) catch segwalk.max_depth + 1;
         if (d > segwalk.max_depth) {
@@ -485,7 +443,7 @@ fn wildFragment(app: *App, cd: *const segments.ContextDef, lk: SegLookup, at: ?[
         try app.err.print("nix: segment \"{s}\": no directory under {s} matches {s}\n", .{ cd.segment, try store.fromSlash(app.arena, root), shown.items });
         return error.ContextSourceFailed;
     }
-    if (w.truncated) try app.err.print("nix: segment \"{s}\": more than {d} directories match {s}; showing the first {d}\n", .{ cd.segment, context.max_candidates, shown.items, w.matches.len });
+    if (w.truncated) try app.err.print("nix: segment \"{s}\": more than {d} directories match {s}; showing the first {d}\n", .{ cd.segment, segments.max_candidates, shown.items, w.matches.len });
     const cands = try app.arena.alloc(segments.Candidate, w.matches.len);
     for (w.matches, cands) |m, *c| c.* = .{ .display = m.rel[1..], .vars = m.vars };
     const pick = (try pickCandidate(app, cd, lk.ps, cands, true)) orelse return error.ContextSourceFailed;
@@ -506,21 +464,6 @@ fn lookupCtx(sf_local: segments.SegFile, sf_central: segments.SegFile, sf_global
         segments.lookupContext(sf_central.contexts, name) orelse
         segments.lookupGlobalContext(sf_global.contexts, name) orelse
         segments.lookupGlobalContext(if (self) &segments.builtin_self_contexts else &segments.builtin_contexts, name);
-}
-
-/// mergeProducers flattens the three segment files' `[[producers]]` blocks by
-/// name, nearest-first (local, central, global) — the same precedence contexts
-/// get, so a project can shadow a central lookup without editing it.
-fn mergeProducers(app: *App, local: segments.SegFile, central: segments.SegFile, global: segments.SegFile) ![]segments.ProducerDef {
-    var out: std.ArrayList(segments.ProducerDef) = .empty;
-    for ([_]segments.SegFile{ local, central, global }) |sf| {
-        next: for (sf.producers) |p| {
-            if (p.name.len == 0) continue;
-            for (out.items) |m| if (util.eqlFoldAscii(m.name, p.name)) continue :next;
-            try out.append(app.arena, p);
-        }
-    }
-    return out.items;
 }
 
 /// resolveSegmented resolves `seg@alias` into a host path: base alias +
@@ -552,18 +495,12 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
     var sf_global = try segments.loadSegmentsFile(app.arena, app.io, gpath);
     var sf_local = try segments.loadSegmentsFile(app.arena, app.io, lpath);
     var sf_central = try segments.loadSegmentsFile(app.arena, app.io, cpath);
-    // Producers merge by name across the same three files, nearest first, so a
-    // project may shadow a central lookup without editing it.
-    var producers = try mergeProducers(app, sf_local, sf_central, sf_global);
 
     const trimmed = std.mem.trimEnd(u8, base.?, "/");
     const alias_root = if (std.fs.path.isAbsolute(base.?) and !std.fs.path.isAbsolute(trimmed)) base.?[0 .. trimmed.len + 1] else trimmed;
     var target: std.ArrayList(u8) = .empty;
     try target.appendSlice(app.arena, alias_root);
     var target_root = std.mem.endsWith(u8, alias_root, "/");
-    // Host-separator form of the alias root: the cwd a context source runs in,
-    // and the root its `.nix/scripts` lookup starts from.
-    const run_dir = try store.fromSlash(app.arena, alias_root);
 
     var i = parsed.segs.len;
     while (i > 0) {
@@ -584,7 +521,6 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
             sf_local = try segments.loadSegmentsFile(app.arena, app.io, lpath);
             sf_central = try segments.loadSegmentsFile(app.arena, app.io, cpath);
             sf_global = try segments.loadSegmentsFile(app.arena, app.io, gpath);
-            producers = try mergeProducers(app, sf_local, sf_central, sf_global);
             cd = lookupCtx(sf_local, sf_central, sf_global, ps.name, store.isSelfAlias(parsed.alias));
             if (cd == null) {
                 try app.err.print("nix: segment \"{s}\": defined but not loadable\n", .{ps.name});
@@ -596,15 +532,15 @@ pub fn resolveSegmented(app: *App, input: []const u8) !?[]const u8 {
             if (!try segments.checkTarget(app.err, cd.?, ps.name, cpath, i + 1 == parsed.segs.len)) return null;
             // Check the fragment before expanding a target. A wildcard still
             // searches after expansion, using that target as its root.
-            fragment = (try checkedFragment(app, cd.?, producers, ps, parsed.alias, run_dir, null)) orelse return null;
+            fragment = (try checkedFragment(app, cd.?, ps, null)) orelse return null;
             const lk: SegLookup = .{ .app = app, .cd = cd.?, .ps = ps, .param = if (cd.?.param.len > 0) cd.?.param else cd.?.segment };
             const base_path = (try segments.expandTarget(app.arena, app.err, cd.?, ps.name, cpath, i + 1 == parsed.segs.len, lk, SegLookup.get)) orelse return null;
             target.clearRetainingCapacity();
             try target.appendSlice(app.arena, base_path);
             target_root = std.mem.endsWith(u8, base_path, "/");
-            if (segwalk.isWild(cd.?.source_template)) fragment = (try checkedFragment(app, cd.?, producers, ps, parsed.alias, run_dir, target.items)) orelse return null;
+            if (segwalk.isWild(cd.?.source_template)) fragment = (try checkedFragment(app, cd.?, ps, target.items)) orelse return null;
         } else {
-            fragment = (try checkedFragment(app, cd.?, producers, ps, parsed.alias, run_dir, target.items)) orelse return null;
+            fragment = (try checkedFragment(app, cd.?, ps, target.items)) orelse return null;
         }
         if (fragment.len == 0) continue;
         // A root retains its separator through expansion.
@@ -638,7 +574,7 @@ pub fn cmdContexts(app: *App) !u8 {
     const gpath = try segments.globalPath(app.arena, app.home);
     const sf = try segments.loadSegmentsFile(app.arena, app.io, gpath);
     const contexts = sf.contexts;
-    if (contexts.len == 0 and sf.producers.len == 0) {
+    if (contexts.len == 0) {
         try app.out.writeAll("(no contexts defined - add [[contexts]] blocks to ~/.nix/segments.toml)\n");
         try app.out.writeAll("run: nix --edit segments.toml\n");
         return 0;
@@ -659,19 +595,7 @@ pub fn cmdContexts(app: *App) !u8 {
             }
             env_str = jb.items;
         }
-        // A `run` context executes something, so show its command line ahead
-        // of the template.
-        const cmd: []const u8 = if (cd.run.len > 0)
-            try std.fmt.allocPrint(app.arena, "run={s}", .{cd.run})
-        else if (cd.uses.len > 0)
-            try std.fmt.allocPrint(app.arena, "uses={s}", .{cd.uses})
-        else
-            "";
-        const src = if (cmd.len > 0 and cd.source_template.len > 0)
-            try std.fmt.allocPrint(app.arena, "{s}  template={s}", .{ cmd, cd.source_template })
-        else if (cmd.len > 0)
-            cmd
-        else if (cd.source_template.len > 0)
+        const src = if (cd.source_template.len > 0)
             try std.fmt.allocPrint(app.arena, "template={s}", .{cd.source_template})
         else
             "-";
@@ -690,23 +614,6 @@ pub fn cmdContexts(app: *App) !u8 {
         try padPrint(app.out, r.seg, w1 + 2);
         try padPrint(app.out, r.env, w2 + 2);
         try app.out.print("{s}\n", .{r.src});
-    }
-    // Producers are the shared half — listed separately because they belong to
-    // no single segment and several contexts (in several projects) may use one.
-    if (sf.producers.len > 0) {
-        var pw: usize = "PRODUCER".len;
-        for (sf.producers) |p| pw = @max(pw, p.name.len);
-        try app.out.writeAll("\n");
-        try padPrint(app.out, "PRODUCER", pw + 2);
-        try app.out.writeAll("RUN\n");
-        for (sf.producers) |p| {
-            try padPrint(app.out, p.name, pw + 2);
-            if (p.cache.len > 0) {
-                try app.out.print("{s}  (cache={s})\n", .{ p.run, p.cache });
-            } else {
-                try app.out.print("{s}\n", .{p.run});
-            }
-        }
     }
     return 0;
 }

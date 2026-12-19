@@ -128,18 +128,13 @@ pub fn eqlPathAscii(a: []const u8, b: []const u8) bool {
     return true;
 }
 
-/// Environment names nix owns, and refuses to let a config file or a context
-/// source define. PATH/PATHEXT/COMSPEC decide what runs and how it is found:
+/// Environment names nix owns, and refuses to let env.toml define. PATH/PATHEXT/COMSPEC decide what runs and how it is found:
 /// aliasRunEnv rebuilds PATH each call to put the scripts dirs in front, and
 /// proc.runShellInherit reads COMSPEC to pick the shell - a value set here
 /// would be clobbered on one path and honoured on another, which is worse than
-/// either - a context PATH also gets REMOVED as stale on the next run of a chain,
-/// leaving that child with no PATH at all. The `NIX_` prefix is nix's own protocol with the child (NIX_ALIAS,
-/// NIX_CONTEXT_OUT, ...); redefining those is talking back over the input
+/// either. The `NIX_` prefix is nix's own protocol with the child (NIX_ALIAS,
+/// NIX_ALIAS_PATH, ...); redefining those is talking back over the input
 /// channel.
-///
-/// One list for env.toml and context sources, so a name is reserved the same
-/// way whichever file it arrives in.
 const reserved_env_names = [_][]const u8{ "PATH", "PATHEXT", "COMSPEC" };
 pub const reserved_env_prefix = "NIX_";
 

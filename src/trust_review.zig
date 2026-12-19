@@ -4,7 +4,7 @@ const std = @import("std");
 const App = @import("app.zig").App;
 const app_zig = @import("app.zig");
 const actions = @import("actions.zig");
-const context = @import("context.zig");
+const trust = @import("trust.zig");
 const refs = @import("refs.zig");
 const util = @import("util.zig");
 const trust_git = @import("trust_git.zig");
@@ -88,7 +88,7 @@ pub fn digestFiles(app: *App, dir: []const u8, paths: []const []const u8) ![]Fil
         const body = app_zig.readFileMaybe(app, file) orelse continue;
         const relative = try std.mem.replaceOwned(u8, app.arena, refs.relativeTo(base, file), "\\", "/");
         const git_path = try onDiskRelative(app, base, relative);
-        const digest = try context.sha256Hex(app.arena, body);
+        const digest = try trust.sha256Hex(app.arena, body);
         try out.append(app.arena, .{
             .root = root,
             .path = try refs.canonPath(app.arena, relative),
@@ -140,7 +140,7 @@ fn recordInner(app: *App, entry: Entry) !void {
         }
     }
     try list.append(app.arena, saved);
-    const ledger_path = try context.trustPath(app.arena, app.home);
+    const ledger_path = try trust.trustPath(app.arena, app.home);
     const ledger = try actions.parseTable(app.arena, app_zig.readFileMaybe(app, ledger_path) orelse "", "trusted");
     const json = try std.json.Stringify.valueAlloc(app.arena, Sidecar{ .entries = try keep(app.arena, list.items, ledger) }, .{});
     try util.writeFileAtomic(app.arena, app.io, sidecar, json);
@@ -156,7 +156,7 @@ pub fn sameLabel(a: []const u8, b: []const u8) bool {
 
 /// previous distinguishes a first approval from an older approval without a review record.
 pub fn previous(app: *App, label: []const u8) Previous {
-    const ledger_path = context.trustPath(app.arena, app.home) catch return .first;
+    const ledger_path = trust.trustPath(app.arena, app.home) catch return .first;
     const rows = actions.parseTable(app.arena, app_zig.readFileMaybe(app, ledger_path) orelse "", "trusted") catch return .first;
     for (rows) |row| {
         if (!sameLabel(row.command, label)) continue;

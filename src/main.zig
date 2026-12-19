@@ -35,7 +35,6 @@ const bin_exports = @import("bin_exports.zig");
 const exports = @import("exports.zig");
 const palette = @import("palette.zig");
 const secret = @import("secret.zig");
-const context = @import("context.zig");
 const env_zig = @import("env.zig");
 const grammar = @import("grammar.zig");
 const toml = @import("toml.zig");
@@ -907,8 +906,8 @@ fn cmdAgent(app: *App, rest: [][]const u8) !u8 {
 
 /// agentFacts gathers the "On this machine" block: which of the topic's tools
 /// are missing, plus the alias/group inventory when the topic is about those.
-/// Everything here is cheap and non-blocking — no picker, no prompt, and no
-/// context-source `run` — because a spec is documentation, not an action.
+/// Everything here is cheap and non-blocking — no picker and no prompt —
+/// because a spec is documentation, not an action.
 fn agentFacts(app: *App, spec: *const agentdocs.Spec) !agentdocs.Facts {
     var missing: std.ArrayList([]const u8) = .empty;
     for (spec.needs_tools) |t| {

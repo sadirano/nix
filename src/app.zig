@@ -53,7 +53,7 @@ pub const App = struct {
     /// prompt. The run still exits non-zero, but there is nothing unread to
     /// hold the window for.
     declined: bool = false,
-    /// Variables a context source returned, exported to the child by
+    /// Variables a wildcard segment captured, exported to the child by
     /// aliasRunEnv. Empty for every non-segmented target.
     ctx_vars: []const segments.Var = &.{},
     /// What env.zig contributed on the last aliasRunEnv call - kept because the

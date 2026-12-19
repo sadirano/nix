@@ -669,8 +669,8 @@ pub fn renderTrustAlways(arena: std.mem.Allocator, existing: []const u8, names: 
         const block =
             \\
             \\# [trust] always names the aliases whose project files never raise nix's
-            \\# approval prompt - their actions, scripts, env.toml and context sources
-            \\# run as they stand, including edits made later and in shells with no
+            \\# approval prompt - their actions, scripts and env.toml run as they
+            \\# stand, including edits made later and in shells with no
             \\# console. The gate exists for code that arrived with a clone; these are
             \\# repos you write. An elevated (sudo) action still confirms every time.
             \\[trust]

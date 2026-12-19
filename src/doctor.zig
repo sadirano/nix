@@ -14,7 +14,7 @@ const picker = @import("picker.zig");
 const bin_exports = @import("bin_exports.zig");
 const util = @import("util.zig");
 const provenance = @import("provenance.zig");
-const context = @import("context.zig");
+const trust = @import("trust.zig");
 const env_zig = @import("env.zig");
 const run_zig = @import("run.zig");
 const compose = @import("compose.zig");
@@ -465,7 +465,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         {
             var always: std.ArrayList([]const u8) = .empty;
             for (aliases.items) |a| {
-                if (context.standing(app, a.name)) try always.append(app.arena, a.name);
+                if (trust.standing(app, a.name)) try always.append(app.arena, a.name);
             }
             if (always.items.len > 0) {
                 try d.row(.note, "trust", try std.fmt.allocPrint(app.arena, "standing trust, never asks: {s}", .{try std.mem.join(app.arena, ", ", always.items)}));

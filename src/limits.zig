@@ -21,7 +21,6 @@ pub const allowances = [_]Allowance{
     .{ .file = "main.zig", .max = 1400 },
     .{ .file = "run.zig", .max = 1100 },
     .{ .file = "bin_exports.zig", .max = 1000 }, // sync + drift want splitting
-    .{ .file = "context.zig", .max = 810 },
 };
 
 /// `listed` and `max` are separate questions: an exempt file is listed with no

@@ -469,11 +469,11 @@ pub fn aliasRunEnv(app: *App, alias: []const u8, dir: []const u8, mode: env_zig.
     }
     // The project's own environment (.nix/env.toml + ~/.nix/env/<alias>.toml).
     // After PATH and NIX_ALIAS, which are nix's own and which env.toml may not
-    // name; before the context variables below, so a live context answer
-    // outranks static configuration. A run whose secret cannot be resolved
+    // name; before the wildcard captures below, so a captured value outranks
+    // static configuration. A run whose secret cannot be resolved
     // stops here, before anything is spawned.
     if ((try env_zig.inject(app, alias, dir, mode, &scope)) == null) return null;
-    // Context-source variables (context.zig).
+    // Variables a wildcard segment captured (resolve.zig).
     for (app.ctx_vars) |kv| try app_zig.putSaved(app, &scope, kv.key, kv.value);
     return app.env();
 }

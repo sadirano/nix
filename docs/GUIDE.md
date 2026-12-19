@@ -45,10 +45,7 @@ under `[shortcuts]` (see [1.9](#19-rename-the-commands)), substitute yours.
   - [4.1 Static segments](#41-static-segments)
   - [4.2 Inline values](#42-inline-values)
   - [4.3 Wildcards: the folders decide the path](#43-wildcards-the-folders-decide-the-path)
-  - [4.4 Context sources: a script decides the path](#44-context-sources-a-script-decides-the-path)
-  - [4.5 Menus](#45-menus)
-  - [4.6 Named producers](#46-named-producers)
-  - [4.7 The `shared@` drop](#47-the-shared-drop)
+  - [4.4 The `shared@` drop](#44-the-shared-drop)
 - [Level 5 - Global commands (`[bin]` exports)](#level-5---global-commands-bin-exports)
 - [Level 6 - Automation and integration](#level-6---automation-and-integration)
   - [6.1 Completion notifications](#61-completion-notifications)
@@ -706,91 +703,13 @@ x t:1@tasks claude           # start an agent there; $client is set to A
   `depth = "2"` on the context to tighten it), and gives up with a message
   after opening 5,000 folders rather than hanging on a stray `node_modules`.
 - `${name=*}` captures: the matched name becomes a variable in the shell or
-  command, like a context source's output.
+  command.
 - One match navigates, several open a picker, none is an error naming the
   pattern. Unattended, several matches print and exit non-zero.
 - Dot-directories (`.nix`, `.git`) never match `*`. It runs nothing, so it
   needs no `--trust`.
 
-Reach for a script (next section) only when the answer is *not* on disk.
-
-### 4.4 Context sources: a script decides the path
-
-When the path depends on something you'd have to *look up* - which client owns
-ticket 123, which sprint folder is current - let a script answer:
-
-```toml
-[[contexts]]
-segment = "task"
-run = "set_vars ${task}"                    # a script in .nix/scripts or ~/.nix/scripts
-source-template = "/${client_name}/${task}"
-cache = "1h"
-```
-
-```powershell
-# ~/.nix/scripts/set_vars.ps1
-param([string]$Task)
-$client = (Invoke-RestMethod "https://tracker/api/ticket/$Task").client
-Add-Content $env:NIX_CONTEXT_OUT "client_name=$client" -Encoding ascii
-```
-
-```powershell
-o task:123@work           # looks up 123 -> acme -> C:\work\acme\123
-x task:123@work claude    # same place, run a command there
-```
-
-The contract: append `KEY=VALUE` lines to the file named by
-`$NIX_CONTEXT_OUT`; stdout is only shown, never parsed; a non-zero exit aborts.
-`secret:KEY=value` marks a credential (never cached). Results are cached for `cache` (`"30s"`, `"10m"`, `"2h"`, `"1d"`,
-`"0"`). Full samples: [`assets/samples/context-source/`](../assets/samples/context-source/).
-
-### 4.5 Menus
-
-If the script answers with several blocks separated by `---`, the segment
-becomes a picker:
-
-```
-_display=PROJ-123  Fix login flow
-task=123
-client_name=acme
----
-_display=PROJ-140  Rate limiter
-task=140
-client_name=initech
-```
-
-```powershell
-o task@work               # fzf over your open tickets; the pick is the destination
-o task:140@work           # inline value: no menu, straight there
-```
-
-One block navigates silently, several open the menu, none is an error.
-
-### 4.6 Named producers
-
-Separate "the lookup" from "the shape of the path", so one script serves many
-projects that lay out their folders differently:
-
-```toml
-# ~/.nix/segments.toml
-[[producers]]
-name = "ticket"
-run = "set_vars ${task}"
-cache = "1h"
-```
-
-```toml
-# projA/.nix/segments.toml                # projB/.nix/segments.toml
-[[contexts]]                              [[contexts]]
-segment = "task"                          segment = "task"
-uses = "ticket"                           uses = "ticket"
-source-template = "/${client_name}/${task}"   source-template = "/tickets/${task}-${client_name}"
-```
-
-The cache is shared - ticket 123 is looked up once, whichever project asks.
-A project file that only `uses` a producer needs no approval.
-
-### 4.7 The `shared@` drop
+### 4.4 The `shared@` drop
 
 Built in for every alias: `shared@acme` is `<acme>/.nix/shared/`, a handoff
 folder between you and your tools/agents. Add `.nix/shared/` to your global
@@ -1027,14 +946,14 @@ With `[notify] on_finish` set, a 3-minute `:check` pings you when it breaks.
 
 ### Workflow C - Ticket-driven work
 
-1. A wildcard segment (Level 4.3) or a context source (4.4) maps a ticket to
-   its client folder; with no value it's a menu of your tickets (4.5).
+1. A wildcard segment (Level 4.3) maps a ticket to its client folder; with
+   no value it's a menu of your tickets.
 2. `o task@work` - pick today's ticket; you land in its folder.
 3. `p task:123@work repro` - screenshots and logs filed as you go.
 4. `g task:123@work "exception" -a` - search the customer's attached PDFs and
    zips.
 5. `x task:123@work claude` - start an agent *in* that folder, with the
-   ticket's variables (`task`, `client_name`) in its environment.
+   ticket's captured variables in its environment.
 6. `y task:123@work repro` - copy the files to attach to the ticket reply.
 
 ### Workflow D - Onboarding a cloned repo
@@ -1043,7 +962,7 @@ With `[notify] on_finish` set, a 3-minute `:check` pings you when it breaks.
 git clone https://github.com/org/acme C:\code\acme
 nix acme C:\code\acme
 x acme :                   # what can this project do? (read-only listing)
-nix --trust acme           # review every action, script, env.toml and context source; approve once
+nix --trust acme           # review every action, script and env.toml; approve once
 nix --sync-bin             # install anything it exports, after review
 nix acme --env             # see what it will set; override privately in ~/.nix/env/acme.toml
 ```
@@ -1165,14 +1084,13 @@ not consent to the *command*. So:
 | `.nix/actions.toml` action | shows command + the scripts it runs, asks `y/N/e` (e = open them in the editor) |
 | `.nix/scripts/*` | same as its actions file |
 | `.nix/env.toml` | variables are skipped (with a notice); the command still runs |
-| `.nix/segments.toml` `run` line | refuses until approved |
 | `[bin]` export of a project action | withheld from `--sync-bin` until approved |
 
 - Approval is of the **exact bytes** - of the declaring file *and* the scripts
   it names. A `git pull` that changes either asks again. Per action, so editing
   `:deploy` doesn't re-arm `:build`.
 - `nix --trust acme` reviews and approves everything at once;
-  `nix --trust acme env` / `nix --trust acme <segment>` just one part.
+  `nix --trust acme env` just its env.toml.
 - `nix --trust acme --always` - standing trust for repos *you* write (stored in
   `[trust] always`). Edits, including an agent's, never ask again.
 - Without a console (scripts, agents, `--no-prompt`) nothing can be approved,
@@ -1197,13 +1115,11 @@ not consent to the *command*. So:
 | `exit` in an action does nothing | an action runs in a child shell; use the built-in `q` |
 | A short name doesn't answer in PowerShell | a pwsh alias shadows it: `Get-Command <name> -All` |
 | An agent can't run a project action | expected: you run `nix --trust <alias>` (or `--always`) |
-| Stale segment answer | lower its `cache`, or delete `~/.nix/contexts-cache.toml` (safe any time) |
 | Testing configs without touching your real setup | `$env:NIX_HOME = "$env:TEMP\nix-scratch"` |
 
 Files under `~/.nix` you might edit by hand: `aliases.toml`, `config.toml`,
 `actions/*.toml`, `env/*.toml`, `segments.toml`, `segments/*.toml`,
-`scripts/`. Leave `bin/`, `exports.toml`, `trusted.toml` and
-`contexts-cache.toml` to nix. `AGENTS.md` is regenerated by `--sync`.
+`scripts/`. Leave `bin/`, `exports.toml` and `trusted.toml` to nix. `AGENTS.md` is regenerated by `--sync`.
 
 ---
 

@@ -24,7 +24,7 @@
 const std = @import("std");
 const app_zig = @import("app.zig");
 const actions = @import("actions.zig");
-const context = @import("context.zig");
+const trust = @import("trust.zig");
 const provenance = @import("provenance.zig");
 const trust_review = @import("trust_review.zig");
 const secret = @import("secret.zig");
@@ -93,8 +93,7 @@ pub fn validKey(key: []const u8) bool {
 /// back over its own input channel.
 pub const reserved_prefix = util.reserved_env_prefix;
 
-/// isReserved defers to util so env.toml and context sources refuse exactly the
-/// same names - see util.isReservedEnvName.
+/// isReserved defers to util - see util.isReservedEnvName.
 pub fn isReserved(key: []const u8) bool {
     return util.isReservedEnvName(key);
 }
@@ -180,7 +179,7 @@ pub fn centralPath(arena: std.mem.Allocator, home: []const u8, alias: []const u8
 /// actions.toml, so an unrelated action edit does not re-arm the environment
 /// approval.
 pub fn trustRecord(arena: std.mem.Allocator, body: []const u8) ![]const u8 {
-    return context.sha256Hex(arena, try std.fmt.allocPrint(arena, "env:{s}", .{body}));
+    return trust.sha256Hex(arena, try std.fmt.allocPrint(arena, "env:{s}", .{body}));
 }
 
 /// Loaded is both layers as they stand on disk, already merged - plus what was
@@ -224,9 +223,9 @@ pub fn load(app: *App, alias: []const u8, dir: []const u8) !Loaded {
         // A project that itself lives under $home is the user's own writing,
         // the same rule the action and context gates use; `[trust] always` says
         // the same thing about a project that lives anywhere else.
-        if (context.underHome(app.home, ppath) or
-            context.standing(app, alias) or
-            context.isTrusted(app, try trustRecord(app.arena, body)))
+        if (trust.underHome(app.home, ppath) or
+            trust.standing(app, alias) or
+            trust.isTrusted(app, try trustRecord(app.arena, body)))
         {
             usable = body;
         } else untrusted = true;
@@ -246,12 +245,12 @@ pub fn load(app: *App, alias: []const u8, dir: []const u8) !Loaded {
 /// nothing; cmdTrust asks first and commits the plan after.
 pub fn planEnv(app: *App, alias: []const u8, dir: []const u8, plan: *provenance.Plan) !void {
     const path = try projectPath(app.arena, dir);
-    if (context.underHome(app.home, path)) return;
-    if (context.standing(app, alias)) return; // standing trust already covers it
+    if (trust.underHome(app.home, path)) return;
+    if (trust.standing(app, alias)) return; // standing trust already covers it
 
     const body = app_zig.readFileMaybe(app, path) orelse return;
     const record = try trustRecord(app.arena, body);
-    if (context.isTrusted(app, record)) {
+    if (trust.isTrusted(app, record)) {
         try app.out.print("env: already approved (unchanged)\n", .{});
         return;
     }
@@ -611,7 +610,7 @@ test "trustRecord: tracks the bytes, and cannot collide with an actions record" 
     try std.testing.expect(!std.mem.eql(u8, rec, try trustRecord(a, body ++ " ")));
     // The "env:" prefix is what keeps identical bytes in a different file from
     // approving this one.
-    try std.testing.expect(!std.mem.eql(u8, rec, try context.sha256Hex(a, body)));
+    try std.testing.expect(!std.mem.eql(u8, rec, try trust.sha256Hex(a, body)));
 }
 
 test "problemText and Source.label describe dropped declarations and layers" {

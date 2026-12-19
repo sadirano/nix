@@ -320,32 +320,6 @@ fn sw3Fixture(init: std.process.Init, args: []const []const u8) !bool {
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = "sw3-editor-args.json", .data = json });
         return true;
     }
-    if (util.eqlFoldAscii(name, "sw3-context.exe")) {
-        const out = init.environ_map.get("NIX_CONTEXT_OUT") orelse return error.MissingContextOut;
-        const role = init.environ_map.get("NIX_SW3_ROLE") orelse return error.MissingRole;
-        const record = try std.fmt.allocPrint(arena, "{s}.out-path", .{role});
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = record, .data = out });
-        if (std.mem.eql(u8, role, "a")) {
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = "who=a\n" });
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = "a-written", .data = "" });
-            try sw3Wait(io, "b-started");
-        } else {
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = "b-started", .data = "" });
-            try sw3Wait(io, "a-read");
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = "who=b\n" });
-        }
-        return true;
-    }
-    if (util.eqlFoldAscii(name, "sw3-root.exe")) {
-        const expected = init.environ_map.get("NIX_SW3_DRIVE_ROOT") orelse return error.MissingRoot;
-        const alias_path = init.environ_map.get("NIX_ALIAS_PATH") orelse return error.MissingAliasPath;
-        var cwd: [std.fs.max_path_bytes]u8 = undefined;
-        const n = try std.process.currentPath(io, &cwd);
-        if (!util.eqlPathAscii(expected, cwd[0..n]) or !util.eqlPathAscii(expected, alias_path)) return error.WrongRoot;
-        const out = init.environ_map.get("NIX_CONTEXT_OUT") orelse return error.MissingContextOut;
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = "who=root\n" });
-        return true;
-    }
     return false;
 }
 
@@ -363,30 +337,9 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
         c.check(r.code == 1 and r.out.len == 0 and std.mem.eql(u8, r.err, "nix: g needs a pattern (usage: g <alias> <pat>)\n"), if (i == 0) "g requires a pattern without extra folders" else "g requires a pattern with extra folders", r);
     }
     try writeFile(c, cfg_path, saved_cfg);
-    if (!c.windowsOnly("concurrent contexts, drive roots and CRLF editor selections")) return;
+    if (!c.windowsOnly("drive roots and CRLF editor selections")) return;
     const bytes = try Io.Dir.cwd().readFileAlloc(c.io, harness, c.arena, .unlimited);
-    for ([_][]const u8{ "sw3-context.exe", "sw3-root.exe", "sw3-editor.exe" }) |name| try writeFile(c, join(c, &.{ home, "scripts", name }), bytes);
-    const race = join(c, &.{ project, "race" });
-    try util.mkdirAll(c.io, race);
-    _ = try c.run(&.{ "sw3race", race });
-    try writeFile(c, join(c, &.{ home, "segments", "sw3race.toml" }), "[[contexts]]\nsegment='race'\nrun='sw3-context'\nsource-template='/${who}'\ncache='0'\n");
-    try c.env.put("NIX_SW3_ROLE", "a");
-    defer _ = c.env.orderedRemove("NIX_SW3_ROLE");
-    var a = try std.process.spawn(c.io, .{ .argv = &.{ c.exe, "race@sw3race", "--resolve" }, .cwd = .{ .path = c.work }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe, .environ_map = c.env });
-    defer if (a.id != null) a.kill(c.io);
-    try sw3Wait(c.io, join(c, &.{ race, "a-written" }));
-    try c.env.put("NIX_SW3_ROLE", "b");
-    var b = try std.process.spawn(c.io, .{ .argv = &.{ c.exe, "race@sw3race", "--resolve" }, .cwd = .{ .path = c.work }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe, .environ_map = c.env });
-    defer if (b.id != null) b.kill(c.io);
-    const ar = try c.collect(&a);
-    try writeFile(c, join(c, &.{ race, "a-read" }), "");
-    const br = try c.collect(&b);
-    const a_path = readFileOr(c, join(c, &.{ race, "a.out-path" }), "");
-    const b_path = readFileOr(c, join(c, &.{ race, "b.out-path" }), "");
-    c.check(ar.code == 0 and hasLineFold(ar.out, join(c, &.{ race, "a" })), "concurrent uncached context A keeps its variables", ar);
-    c.check(br.code == 0 and hasLineFold(br.out, join(c, &.{ race, "b" })), "concurrent uncached context B keeps its variables", br);
-    c.check(a_path.len > 0 and b_path.len > 0 and !std.mem.eql(u8, a_path, b_path) and !proc.fileExists(c.io, a_path) and !proc.fileExists(c.io, b_path), "concurrent context output files are distinct and removed", null);
-
+    for ([_][]const u8{"sw3-editor.exe"}) |name| try writeFile(c, join(c, &.{ home, "scripts", name }), bytes);
     const slash_work = try std.mem.replaceOwned(u8, c.arena, c.work, "\\", "/");
     const drive_root = c.work[0..3];
     const relative = slash_work[3..];
@@ -394,14 +347,10 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
     const match_dir = join(c, &.{ c.work, "sw3-wild-match" });
     try util.mkdirAll(c.io, match_dir);
     _ = try c.run(&.{ "sw3drive", drive_root });
-    const decl = try std.fmt.allocPrint(c.arena, "[[contexts]]\nsegment='wild'\nsource-template='/{s}*{s}/sw3-wild-match'\n[[contexts]]\nsegment='ctx'\nrun='sw3-root'\nsource-template='/${{who}}'\ncache='0'\n[[contexts]]\nsegment='plain'\nsource-template='/leaf'\n", .{ relative[0..first_end], relative[first_end..] });
+    const decl = try std.fmt.allocPrint(c.arena, "[[contexts]]\nsegment='wild'\nsource-template='/{s}*{s}/sw3-wild-match'\n[[contexts]]\nsegment='plain'\nsource-template='/leaf'\n", .{ relative[0..first_end], relative[first_end..] });
     try writeFile(c, join(c, &.{ home, "segments", "sw3drive.toml" }), decl);
     var r = try c.run(&.{ "wild@sw3drive", "--no-prompt", "--resolve" });
     c.check(r.code == 0 and hasLineFold(r.out, match_dir), "a drive-root wildcard walks the root below cwd", r);
-    try c.env.put("NIX_SW3_DRIVE_ROOT", drive_root);
-    defer _ = c.env.orderedRemove("NIX_SW3_DRIVE_ROOT");
-    r = try c.run(&.{ "ctx@sw3drive", "--no-prompt", "--resolve" });
-    c.check(r.code == 0 and hasLineFold(r.out, join(c, &.{ drive_root, "root" })), "a drive-root context receives the absolute root", r);
     r = try c.run(&.{ "plain@sw3drive", "--resolve" });
     c.check(r.code == 0 and hasLineFold(r.out, join(c, &.{ drive_root, "leaf" })), "drive-root fragments use one separator", r);
 
@@ -421,7 +370,6 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
     defer captured.deinit();
     c.check(code == 0 and captured.value.len == 2 and pathEql(captured.value[0], join(c, &.{ project, "first.txt" })) and pathEql(captured.value[1], join(c, &.{ project, "second.txt" })), "CRLF selections pass clean editor arguments", .{ .code = code, .out = capture, .err = "" });
     _ = try c.run(&.{ "sw3", "--remove" });
-    _ = try c.run(&.{ "sw3race", "--remove" });
     _ = try c.run(&.{ "sw3drive", "--remove" });
 }
 
@@ -2504,7 +2452,7 @@ pub fn main(init: std.process.Init) !void {
 
         try writeFile(&c, join(&c, &.{ home, "segments", "pa.toml" }), "[[contexts]]\nsegment = \"data\"\nrun = \"src\"\ntarget = \"${NIX_E2E_DATA}/pa\"\n");
         const r5 = try c.run(&.{ "data@pa", "--resolve" });
-        c.check(r5.code != 0 and std.mem.indexOf(u8, r5.err, "cannot be combined") != null, "a target refuses a run source it could not use", r5);
+        c.check(r5.code != 0 and std.mem.indexOf(u8, r5.err, "`run` (context sources) was removed") != null, "a segment that still sets run is refused and names the key", r5);
         if (c.windowsOnly("a drive-root target keeps its root")) {
             const drive = home[0..2];
             const host_root = try std.fmt.allocPrint(c.arena, "{s}\\", .{drive});
@@ -2606,116 +2554,6 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         try writeFile(&c, join(&c, &.{ home, "segments", "pa.toml" }), "[[contexts]]\nsegment = \"docs\"\nsource-template = \"/documentation\"\n");
-    }
-
-    // --- context sources (run + trust + cache) ------------------------------------
-    // Declared project-locally, so it must refuse until approved. The script
-    // writes to $NIX_CONTEXT_OUT and prints to stdout, proving the noise on
-    // stdout never becomes a variable.
-    if (c.windowsOnly("context sources (.cmd fixtures)")) {
-        const scripts = join(&c, &.{ pa, ".nix", "scripts" });
-        util.mkdirAll(io, scripts) catch {};
-        try writeFile(&c, join(&c, &.{ scripts, "lookup.cmd" }),
-            \\@echo off
-            \\echo client_name=NOT_THIS
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ pa, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "task"
-            \\run = "lookup ${task}"
-            \\source-template = "/${client_name}/${task}"
-            \\
-        );
-        var r = try c.run(&.{ "task:123@pa", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null, "an unapproved context source refuses and says how to approve", r);
-
-        const context_editor = join(&c, &.{ root, "context-editor.cmd" });
-        try writeFile(&c, context_editor, "@echo off\r\n>\"%NIX_HOME%\\sw2-context-edit.txt\" echo %*\r\n>\"%NIX_HOME%\\sw2-context-edit.done\" echo done\r\n");
-        try c.env.put("EDITOR", context_editor);
-        r = try c.runAnswering(&.{ "--trust", "pa", "task" }, "e\nn\n");
-        _ = try c.runCommand(&.{ "pwsh", "-NoProfile", "-Command", "$limit = [DateTime]::UtcNow.AddSeconds(5); while (-not (Test-Path -LiteralPath (Join-Path $env:NIX_HOME 'sw2-context-edit.done')) -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }" }, null);
-        const edited = try std.mem.replaceOwned(u8, arena, readFileOr(&c, join(&c, &.{ home, "sw2-context-edit.txt" }), ""), "/", "\\");
-        c.check(r.code != 0 and std.ascii.findIgnoreCase(edited, join(&c, &.{ pa, ".nix", "segments.toml" })) != null and
-            std.ascii.findIgnoreCase(edited, join(&c, &.{ scripts, "lookup.cmd" })) != null and
-            std.mem.count(u8, r.err, "opening 2 file(s)") == 1, "context trust opens both declaration and script in one editor", r);
-        try c.env.put("EDITOR", "notepad");
-        r = try c.trust(&.{ "pa", "task" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "approved") != null, "--trust approves the context source", r);
-
-        const expected = join(&c, &.{ pa, "acme", "123" });
-        r = try c.run(&.{ "task:123@pa", "--resolve" });
-        c.check(r.code == 0 and pathEql(trim(r.out), expected), "a context source's variable feeds source-template", r);
-        // The script echoed client_name=NOT_THIS on stdout; only the
-        // $NIX_CONTEXT_OUT value may reach the path.
-        c.check(std.mem.indexOf(u8, r.out, "NOT_THIS") == null, "script stdout never becomes a variable", r);
-
-        // Editing the script must invalidate the approval, not just the cache.
-        try writeFile(&c, join(&c, &.{ scripts, "lookup.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=other
-            \\
-        );
-        r = try c.run(&.{ "task:123@pa", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null, "editing the script re-arms the trust gate", r);
-    }
-
-    // --- named producers (issue #3) -----------------------------------------------
-    // The producer and its script are central (the machine owner's), so a
-    // project file that merely `uses` it is inert data and needs no approval.
-    if (c.windowsOnly("named producers (.cmd fixtures)")) {
-        util.mkdirAll(io, join(&c, &.{ home, "scripts" })) catch {};
-        try writeFile(&c, join(&c, &.{ home, "scripts", "ticket.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ home, "segments.toml" }),
-            \\[[producers]]
-            \\name = "ticket"
-            \\run = "ticket ${t}"
-            \\
-        );
-        // Two aliases, one producer, two different path shapes.
-        try writeFile(&c, join(&c, &.{ home, "segments", "pa.toml" }),
-            \\[[contexts]]
-            \\segment = "t"
-            \\uses = "ticket"
-            \\source-template = "/${client_name}/${t}"
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ pb, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "t"
-            \\uses = "ticket"
-            \\source-template = "/tickets/${t}-${client_name}"
-            \\
-        );
-        var r = try c.run(&.{ "t:9@pa", "--resolve" });
-        c.check(r.code == 0 and pathEql(trim(r.out), join(&c, &.{ pa, "acme", "9" })), "a context resolves through a named producer", r);
-
-        r = try c.run(&.{ "t:9@pb", "--resolve" });
-        c.check(
-            r.code == 0 and pathEql(trim(r.out), join(&c, &.{ pb, "tickets", "9-acme" })),
-            "a project-local context reuses a central producer with its own shape, unapproved",
-            r,
-        );
-
-        // A project shipping its OWN producer still hits the ledger.
-        try writeFile(&c, join(&c, &.{ pb, ".nix", "segments.toml" }),
-            \\[[producers]]
-            \\name = "own"
-            \\run = "ticket ${t}"
-            \\
-            \\[[contexts]]
-            \\segment = "t"
-            \\uses = "own"
-            \\source-template = "/${client_name}"
-            \\
-        );
-        r = try c.run(&.{ "t:9@pb", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null, "a project-declared producer still needs approval", r);
     }
 
     // --- read-only --resolve ------------------------------------------------------
@@ -3120,191 +2958,6 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // --- context source bounds (issue #15) ---------------------------------------------
-    // Everything a source returns is kept: it lands in the arena, is written to
-    // contexts-cache.toml (rewritten whole on every put), and is exported into
-    // the environment of whatever runs next. Refused rather than truncated - a
-    // partially read answer can produce a path that looks right.
-    if (c.windowsOnly("context source bounds (.cmd fixtures)")) {
-        const pg = join(&c, &.{ root, "proj", "pg" });
-        util.mkdirAll(io, pg) catch {};
-        _ = try c.run(&.{ "pg", pg });
-        const scripts = join(&c, &.{ pg, ".nix", "scripts" });
-        util.mkdirAll(io, scripts) catch {};
-        try writeFile(&c, join(&c, &.{ pg, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "big"
-            \\run = "flood ${big}"
-            \\source-template = "/${who}"
-            \\
-        );
-
-        // A well-behaved source still works: the bound must not be so eager
-        // that it refuses the case the feature exists for.
-        try writeFile(&c, join(&c, &.{ scripts, "flood.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo who=fine
-            \\
-        );
-        _ = try c.trust(&.{ "pg", "big" });
-        var r = try c.run(&.{ "big:1@pg", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "fine") != null, "a small context answer is unaffected by the bounds", r);
-
-        // One oversized VALUE: refused, and the variable is named.
-        try writeFile(&c, join(&c, &.{ scripts, "flood.cmd" }), try std.fmt.allocPrint(arena,
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo who={s}
-            \\
-        , .{&@as([5000]u8, @splat('x'))}));
-        _ = try c.trust(&.{ "pg", "big" });
-        r = try c.run(&.{ "big:1@pg", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "who") != null and
-            std.mem.indexOf(u8, r.err, "limit") != null, "an oversized context value is refused, naming the variable", r);
-
-        // Too MANY variables: refused before any of them reach the environment.
-        var many: std.ArrayList(u8) = .empty;
-        try many.appendSlice(arena, "@echo off\r\n");
-        for (0..100) |i| try many.print(arena, ">>\"%NIX_CONTEXT_OUT%\" echo k{d}=v\r\n", .{i});
-        try writeFile(&c, join(&c, &.{ scripts, "flood.cmd" }), many.items);
-        _ = try c.trust(&.{ "pg", "big" });
-        r = try c.run(&.{ "big:1@pg", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "variables") != null and
-            std.mem.indexOf(u8, r.err, "limit") != null, "too many context variables is refused", r);
-
-        // A declared secret (#51). It is an ordinary variable everywhere except
-        // the two places a credential must not reach.
-        try writeFile(&c, join(&c, &.{ pg, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "vault"
-            \\run = "fetch ${vault}"
-            \\source-template = "/${who}"
-            \\cache = "1h"
-            \\
-        );
-        try writeFile(&c, join(&c, &.{ scripts, "fetch.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo who=fine
-            \\>>"%NIX_CONTEXT_OUT%" echo secret:VAULT_TOKEN=s.abc123
-            \\
-        );
-        _ = try c.trust(&.{ "pg", "vault" });
-        r = try c.run(&.{ "vault:1@pg", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "fine") != null, "a secret variable does not disturb the path it helped resolve", r);
-
-        // The cache is plaintext, so a result carrying one is not written at
-        // all - caching the rest would hand back a result missing its token.
-        const cache_body = readFileOr(&c, join(&c, &.{ home, "contexts-cache.toml" }), "");
-        c.check(std.mem.indexOf(u8, cache_body, "s.abc123") == null and
-            std.mem.indexOf(u8, cache_body, "VAULT_TOKEN") == null, "a declared secret never reaches contexts-cache.toml", null);
-        // …and the refusal is stated, because the source asked for caching.
-        c.check(std.mem.indexOf(u8, r.err, "not cached") != null, "a source that asked for caching is told why it did not get it", r);
-
-        // It still reaches the child environment: withholding it there would
-        // break the case the marker exists to make safe.
-        util.mkdirAll(io, join(&c, &.{ pg, "fine" })) catch {};
-        r = if (proc.is_windows)
-            try c.run(&.{ "vault:1@pg", "--run", "cmd", "/c", "echo tok=%VAULT_TOKEN%" })
-        else
-            try c.run(&.{ "vault:1@pg", "--run", "sh", "-c", "echo tok=$VAULT_TOKEN" });
-        c.check(std.mem.indexOf(u8, r.out, "tok=s.abc123") != null, "a declared secret still reaches the command's environment", r);
-    }
-
-    // --- candidate menus (issue #19) ---------------------------------------------------
-    // A source that returns several blocks turns the segment into a menu. The
-    // picker itself is interactive and cannot be driven here; what these check
-    // is everything around it - that one block resolves directly,
-    // that several are offered and refused unattended, that an inline value
-    // never prompts, and that the list survives a cache round-trip.
-    if (c.windowsOnly("candidate menus (.cmd fixtures)")) {
-        const pm = join(&c, &.{ root, "proj", "pm" });
-        util.mkdirAll(io, pm) catch {};
-        _ = try c.run(&.{ "pm", pm });
-        const scripts = join(&c, &.{ pm, ".nix", "scripts" });
-        util.mkdirAll(io, scripts) catch {};
-        try writeFile(&c, join(&c, &.{ pm, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "ticket"
-            \\run = "tickets ${ticket}"
-            \\source-template = "/${client_name}/${task}"
-            \\cache = "10m"
-            \\
-        );
-        // With a value: answer that one. Without: offer the open tickets.
-        try writeFile(&c, join(&c, &.{ scripts, "tickets.cmd" }),
-            \\@echo off
-            \\if "%NIX_SEGMENT_VALUE%"=="" goto menu
-            \\>>"%NIX_CONTEXT_OUT%" echo task=%NIX_SEGMENT_VALUE%
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\goto done
-            \\:menu
-            \\>>"%NIX_CONTEXT_OUT%" echo _display=PROJ-123  Fix login flow
-            \\>>"%NIX_CONTEXT_OUT%" echo task=123
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\>>"%NIX_CONTEXT_OUT%" echo ---
-            \\>>"%NIX_CONTEXT_OUT%" echo _display=PROJ-140  Rate limiter
-            \\>>"%NIX_CONTEXT_OUT%" echo task=140
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=initech
-            \\:done
-            \\
-        );
-        _ = try c.trust(&.{ "pm", "ticket" });
-
-        // An inline value never prompts - it is the deterministic form, and the
-        // one agents are told to use.
-        var r = try c.run(&.{ "ticket:123@pm", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, trim(r.out), "acme") != null and
-            std.mem.indexOf(u8, trim(r.out), "123") != null, "an inline value resolves without a menu", r);
-
-        // Several candidates, nothing to answer with: rows on stdout, refusal on
-        // stderr, no path. The same show-and-refuse contract every picker has.
-        r = try c.run(&.{ "--no-prompt", "ticket@pm", "--resolve" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "PROJ-123  Fix login flow") != null and
-            std.mem.indexOf(u8, r.out, "PROJ-140  Rate limiter") != null, "several candidates print their rows", r);
-        c.check(std.mem.indexOf(u8, r.err, "picking one is interactive") != null and
-            std.mem.indexOf(u8, r.err, "ticket:<value>@<alias>") != null, "…and name the inline form as the way through", r);
-
-        // The LIST round-trips through the cache: two sections, both displays,
-        // read back in the order the source produced them.
-        const cache_body = readFileOr(&c, join(&c, &.{ home, "contexts-cache.toml" }), "");
-        // The second block lands in its own `<key>~1` section, which is what
-        // lets one write replace a whole result however many blocks it has.
-        c.check(std.mem.indexOf(u8, cache_body, "PROJ-123") != null and
-            std.mem.indexOf(u8, cache_body, "PROJ-140") != null and
-            std.mem.indexOf(u8, cache_body, "~1]") != null, "a candidate list is cached as one section per block", null);
-        r = try c.run(&.{ "--no-prompt", "ticket@pm", "--resolve" });
-        const first = std.mem.indexOf(u8, r.out, "PROJ-123  Fix login flow");
-        const second = std.mem.indexOf(u8, r.out, "PROJ-140  Rate limiter");
-        c.check(first != null and second != null and first.? < second.?, "the cached list replays in the source's order", r);
-
-        // One block resolves directly - the format is a superset.
-        try writeFile(&c, join(&c, &.{ scripts, "tickets.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo task=7
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=solo
-            \\
-        );
-        _ = try c.trust(&.{ "pm", "ticket" });
-        r = try c.run(&.{ "ticket@pm", "--resolve" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, trim(r.out), "solo") != null, "a single candidate resolves with no menu at all", r);
-
-        // A menu that declares a secret is not cached - the #19/#51 decision.
-        try writeFile(&c, join(&c, &.{ scripts, "tickets.cmd" }),
-            \\@echo off
-            \\>>"%NIX_CONTEXT_OUT%" echo task=1
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=acme
-            \\>>"%NIX_CONTEXT_OUT%" echo secret:VAULT_TOKEN=s.menu
-            \\>>"%NIX_CONTEXT_OUT%" echo ---
-            \\>>"%NIX_CONTEXT_OUT%" echo task=2
-            \\>>"%NIX_CONTEXT_OUT%" echo client_name=initech
-            \\
-        );
-        _ = try c.trust(&.{ "pm", "ticket" });
-        r = try c.run(&.{ "--no-prompt", "ticket@pm", "--resolve" });
-        const after = readFileOr(&c, join(&c, &.{ home, "contexts-cache.toml" }), "");
-        c.check(std.mem.indexOf(u8, after, "s.menu") == null and
-            std.mem.indexOf(u8, after, "VAULT_TOKEN") == null, "a menu carrying a secret is not cached at all", r);
-    }
-
     // --- crossings (issue #38) ---------------------------------------------------------
     // The per-feature walk above proves each feature alone; this checks where
     // actions, provenance, env and [bin] MEET, end to end. Own aliases, so nothing here depends on
@@ -3339,35 +2992,6 @@ pub fn main(init: std.process.Init) !void {
         c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "amb=[from-shell]") != null, "an ambient variable reaches the command untouched", r);
         c.check(std.mem.indexOf(u8, r.out, "who=[kb]") != null, "env.toml overrides an ambient variable of the same name", r);
 
-        // A context source's answer outranks static configuration, which is the
-        // documented order in aliasRunEnv (env.toml, then ctx_vars) and the
-        // reason the two injections are separate.
-        const kb_scripts = join(&c, &.{ kb, ".nix", "scripts" });
-        util.mkdirAll(io, kb_scripts) catch {};
-        if (proc.is_windows) {
-            try writeFile(&c, join(&c, &.{ kb_scripts, "whois.cmd" }),
-                \\@echo off
-                \\>>"%NIX_CONTEXT_OUT%" echo WHO=from-context
-                \\
-            );
-        } else {
-            try writeFile(&c, join(&c, &.{ kb_scripts, "whois.sh" }), "#!/bin/sh\necho WHO=from-context >>\"$NIX_CONTEXT_OUT\"\n");
-        }
-        try writeFile(&c, join(&c, &.{ kb, ".nix", "segments.toml" }),
-            \\[[contexts]]
-            \\segment = "at"
-            \\run = "whois ${at}"
-            \\source-template = "/"
-            \\
-        );
-        _ = try c.trust(&.{ "kb", "at" });
-        r = try c.run(&.{ "at:x@kb", "--run", ":shown" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[from-context]") != null, "a context variable outranks env.toml for the same name", r);
-        // And it does not persist: the next run of the same alias, with no
-        // segment, is back to the configured value.
-        r = try c.run(&.{ "kb", "--run", ":shown" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[kb]") != null and
-            std.mem.indexOf(u8, r.out, "from-context") == null, "a context variable does not outlive the run that produced it", r);
         try c.env.put("AMBIENT", "");
         try c.env.put("WHO", "");
 

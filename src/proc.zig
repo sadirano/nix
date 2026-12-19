@@ -619,12 +619,8 @@ fn captureOutputImpl(arena: std.mem.Allocator, io: Io, argv: []const []const u8,
 }
 
 /// runCaptured spawns argv in cwd with an explicit env and returns its stdout
-/// plus exit code, with stdin ignored. For context sources (context.zig): the
-/// script's stdout is CAPTURED rather than inherited so it can be relayed to
-/// stderr by the caller — nix's own stdout carries the resolved path that shell
-/// wrappers read, and a chatty script must never land in the middle of it.
-/// stdin is ignored so a script that tries to prompt gets EOF instead of
-/// hanging a navigation.
+/// plus exit code, with stdin ignored, so a tool that tries to prompt gets EOF
+/// instead of hanging.
 pub fn runCaptured(arena: std.mem.Allocator, io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map) !FilterResult {
     return capture(arena, io, .{
         .argv = argv,
