@@ -2,12 +2,12 @@
 //! scratch NIX_HOME. Covers the
 //! dispatch/IO seam the unit tests can't reach: add/resolve/remove,
 //! actions, segments, export→import, and the read-only --resolve guarantee.
-//! Interactive paths (fzf pickers, navigation subshells) and --secret (it edits
-//! the real Windows Credential Manager) are deliberately out of scope.
+//! Interactive paths (fzf pickers, navigation subshells) are deliberately out
+//! of scope.
 //!
 //! Windows-first, but it runs green on POSIX: a check whose SUBJECT is
-//! Windows (cmd's quoting, UAC, the registry PATH, the .exe wrappers, and
-//! the .cmd context-source fixtures) is wrapped in `c.windowsOnly(...)`,
+//! Windows (cmd's quoting, UAC, the registry PATH, the .exe wrappers) is
+//! wrapped in `c.windowsOnly(...)`,
 //! which skips it there and counts it separately from a missing-tool skip.
 //!
 //! Run with `zig build e2e`; argv[1] is the nix exe to test.
@@ -1309,18 +1309,14 @@ pub fn main(init: std.process.Init) !void {
         r = try c.run(&.{ "--no-prompt", "ps", "--run", ":build" });
         c.check(r.code == 0 and hasLineFold(r.out, "ps-two"), "standing trust holds under --no-prompt too", r);
 
-        // It reaches the other three gated things, not just actions.toml.
+        // It reaches project scripts too, not just actions.toml.
         const ps_script = join(&c, &.{ ps, ".nix", "scripts", if (proc.is_windows) "ran.cmd" else "ran.sh" });
         try writeFile(&c, ps_script, if (proc.is_windows) "@echo ps-script\n" else "#!/bin/sh\necho ps-script\n");
         r = try c.run(&.{ "ps", "--run", "ran" });
         c.check(r.code == 0 and hasLineFold(r.out, "ps-script"), "a project script under standing trust runs unapproved", r);
-        try writeFile(&c, join(&c, &.{ ps, ".nix", "env.toml" }), "[env]\nPS_VAR = \"ps-env\"\n");
-        try writeFile(&c, ps_actions, if (proc.is_windows)
-            "[actions]\nshow = \"echo var=[%PS_VAR%]\"\n"
-        else
-            "[actions]\nshow = \"echo var=[$PS_VAR]\"\n");
+        try writeFile(&c, ps_actions, "[actions]\nshow = \"echo ps-show\"\n");
         r = try c.run(&.{ "ps", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "var=[ps-env]") != null, "an unapproved env.toml injects under standing trust", r);
+        c.check(r.code == 0 and hasLineFold(r.out, "ps-show"), "a new action under standing trust runs unapproved", r);
 
         // --doctor names it, because a grant that outlives the session has to be
         // findable by someone who has forgotten making it.
@@ -1333,88 +1329,6 @@ pub fn main(init: std.process.Init) !void {
         Io.Dir.cwd().deleteFile(io, cfg) catch {};
         r = try c.run(&.{ "ps", "--run", ":show" });
         c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "not been approved") != null, "removing the name from config.toml re-arms the gate", r);
-    }
-
-    // --- per-project environment (.nix/env.toml) --------------------------------
-    {
-        const pe = join(&c, &.{ root, "proj", "pe" });
-        const pf = join(&c, &.{ root, "proj", "pf" });
-        util.mkdirAll(io, pe) catch {};
-        _ = try c.run(&.{ "pe", pe });
-        util.mkdirAll(io, pf) catch {};
-        _ = try c.run(&.{ "pf", pf });
-        // One action, echoing the variables back through the shell nix spawns.
-        const show = if (proc.is_windows)
-            "[actions]\nshow = \"echo url=[%DATABASE_URL%] region=[%REGION%]\"\n"
-        else
-            "[actions]\nshow = \"echo url=[$DATABASE_URL] region=[$REGION]\"\n";
-        try writeActions(&c, "pe", pe, show);
-
-        // The committed layer arrives with the clone, so it sets NOTHING until
-        // its bytes are approved - and says so without refusing the run, since
-        // an environment file must never make a directory unreachable.
-        const pe_env = join(&c, &.{ pe, ".nix", "env.toml" });
-        try writeFile(&c, pe_env, "[env]\nDATABASE_URL = \"from-project\"\nREGION = \"eu-west-1\"\n");
-        var r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "from-project") == null and
-            std.mem.indexOf(u8, r.err, "nix --trust pe env") != null, "an unapproved env.toml sets nothing, and the run still happens", r);
-
-        r = try c.trust(&.{ "pe", "env" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "env: approved") != null, "--trust <alias> env approves the file", r);
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "url=[from-project]") != null and
-            std.mem.indexOf(u8, r.out, "region=[eu-west-1]") != null, "an approved env.toml reaches the command", r);
-
-        // Editing it re-arms the gate, exactly as it does for actions.toml: what
-        // was approved is the text that was read, not the filename.
-        try writeFile(&c, pe_env, "[env]\nDATABASE_URL = \"from-project-v2\"\nREGION = \"eu-west-1\"\n");
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(std.mem.indexOf(u8, r.out, "from-project-v2") == null and
-            std.mem.indexOf(u8, r.err, "not been approved") != null, "editing env.toml re-arms the gate", r);
-        _ = try c.trust(&.{"pe"}); // the bare form covers env too
-
-        // The PRIVATE central layer wins - the override that doesn't dirty the
-        // repo - and matches the project's name case-insensitively. The
-        // differently-cased spelling is read back through %DATABASE_URL%, which
-        // only a Windows environment folds; elsewhere the same name is used.
-        try writeFile(&c, join(&c, &.{ home, "env", "pe.toml" }), if (proc.is_windows)
-            "[env]\ndatabase_url = \"from-central\"\n"
-        else
-            "[env]\nDATABASE_URL = \"from-central\"\n");
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "url=[from-central]") != null and
-            std.mem.indexOf(u8, r.out, "region=[eu-west-1]") != null, "the central layer overrides one key and leaves the rest", r);
-
-        // --env is the read-only view: provenance per key, and a secret shown as
-        // the reference it is rather than the value it would resolve to.
-        try writeFile(&c, join(&c, &.{ home, "env", "pe.toml" }), "[env]\ndatabase_url = \"from-central\"\nTOKEN = \"${secret:nix-e2e-absent}\"\n");
-        r = try c.run(&.{ "pe", "--env" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "central") != null and
-            std.mem.indexOf(u8, r.out, "project") != null and
-            std.mem.indexOf(u8, r.out, "${secret:nix-e2e-absent}") != null and
-            std.mem.indexOf(u8, r.out, "unset") != null, "--env prints provenance and masks secrets", r);
-
-        // A secret nobody stored stops the run BEFORE the spawn: a
-        // half-configured command that looks like it worked is the bad outcome.
-        r = try c.run(&.{ "pe", "--run", ":show" });
-        c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "url=") == null and
-            std.mem.indexOf(u8, r.err, "nix --secret set nix-e2e-absent") != null, "an unresolvable secret aborts the run before anything spawns", r);
-        try writeFile(&c, join(&c, &.{ home, "env", "pe.toml" }), "[env]\ndatabase_url = \"from-central\"\n");
-
-        // Names nix owns are refused, loudly. PATH especially: aliasRunEnv
-        // rebuilds it every call, so a value set here would be both overridden
-        // and later removed as stale.
-        try writeFile(&c, join(&c, &.{ home, "env", "pf.toml" }), "[env]\nPATH = \"C:/nowhere\"\nNIX_ALIAS = \"lies\"\n1BAD = \"x\"\n");
-        r = try c.run(&.{ "pf", "--env" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "refused") != null and
-            std.mem.indexOf(u8, r.out, "PATH") != null and
-            std.mem.indexOf(u8, r.out, "NIX_ALIAS") != null and
-            std.mem.indexOf(u8, r.out, "1BAD") != null, "reserved and malformed names are refused", r);
-
-        // Leave nothing behind: later sections run these aliases too.
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "pe.toml" })) catch {};
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "pf.toml" })) catch {};
-        Io.Dir.cwd().deleteFile(io, pe_env) catch {};
     }
 
     // --- a bare `:` is the palette, from any command ----------------------------
@@ -2239,6 +2153,19 @@ pub fn main(init: std.process.Init) !void {
         try writeFile(&c, join(&c, &.{ home, "segments", "pa.toml" }), "[[contexts]]\nsegment = \"docs\"\nsource-template = \"/documentation\"\n");
     }
 
+    // --- a ${secret:} reference is refused before anything runs -----------------
+    {
+        const psec = join(&c, &.{ root, "proj", "psec" });
+        try util.mkdirAll(io, psec);
+        _ = try c.run(&.{ "psec", psec });
+        try writeFile(&c, join(&c, &.{ home, "actions", "psec.toml" }), "[actions]\nsec = \"echo leaked=${secret:token}\"\n");
+        const r = try c.run(&.{ "psec", "--run", ":sec" });
+        c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "leaked=") == null and
+            std.mem.indexOf(u8, r.err, "no longer resolves") != null, "an action naming ${secret:} is refused before it runs", r);
+        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "actions", "psec.toml" })) catch {};
+        _ = try c.run(&.{ "psec", "--remove" });
+    }
+
     // --- read-only --resolve ------------------------------------------------------
     {
         const pc = join(&c, &.{ root, "proj", "pc" });
@@ -2645,7 +2572,7 @@ pub fn main(init: std.process.Init) !void {
 
     // --- crossings (issue #38) ---------------------------------------------------------
     // The per-feature walk above proves each feature alone; this checks where
-    // actions, provenance, env and [bin] MEET, end to end. Own aliases, so nothing here depends on
+    // actions, provenance and [bin] MEET, end to end. Own aliases, so nothing here depends on
     // state an earlier section left behind.
     {
         const ka = join(&c, &.{ root, "proj", "ka" });
@@ -2656,29 +2583,18 @@ pub fn main(init: std.process.Init) !void {
         _ = try c.run(&.{ "kb", kb });
 
         const show = if (proc.is_windows)
-            "shown = \"echo who=[%WHO%] only=[%ONLY_KB%] amb=[%AMBIENT%]\""
+            "shown = \"echo shown-ran amb=[%AMBIENT%]\""
         else
-            "shown = \"echo who=[$WHO] only=[$ONLY_KB] amb=[$AMBIENT]\"";
+            "shown = \"echo shown-ran amb=[$AMBIENT]\"";
         try writeActions(&c, "ka", ka, try std.fmt.allocPrint(arena, "[actions]\n{s}\n", .{show}));
         try writeActions(&c, "kb", kb, try std.fmt.allocPrint(arena, "[actions]\n{s}\n", .{show}));
 
-        // Central layers (no trust gate on ~/.nix), one key shared and one that
-        // exists for kb alone - the leak, if there is one, is ONLY_KB surviving
-        // into ka's link.
-        try writeFile(&c, join(&c, &.{ home, "env", "ka.toml" }), "[env]\nWHO = \"ka\"\n");
-        try writeFile(&c, join(&c, &.{ home, "env", "kb.toml" }), "[env]\nWHO = \"kb\"\nONLY_KB = \"leaked\"\n");
-
-        // The ambient environment is the base a project's env.toml sits on:
-        // unrelated variables survive, and a name env.toml sets is overridden
-        // rather than merged.
+        // The ambient environment reaches a project action untouched.
         try c.env.put("AMBIENT", "from-shell");
-        try c.env.put("WHO", "from-shell");
         var r = try c.run(&.{ "kb", "--run", ":shown" });
         c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "amb=[from-shell]") != null, "an ambient variable reaches the command untouched", r);
-        c.check(std.mem.indexOf(u8, r.out, "who=[kb]") != null, "env.toml overrides an ambient variable of the same name", r);
 
         try c.env.put("AMBIENT", "");
-        try c.env.put("WHO", "");
 
         // Provenance under composition. Reaching a project INDIRECTLY must gate
         // exactly as reaching it directly does - the gate lives on the file, not
@@ -2689,7 +2605,7 @@ pub fn main(init: std.process.Init) !void {
         // one is unapproved.
         try writeFile(&c, join(&c, &.{ kb, ".nix", "actions.toml" }), try std.fmt.allocPrint(arena, "[actions]\n{s}\nextra = \"echo added-later\"\n", .{show}));
         r = try c.run(&.{ "kb", "--run", ":shown" });
-        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[kb]") != null, "a sibling action does not re-arm an approved one", r);
+        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "shown-ran") != null, "a sibling action does not re-arm an approved one", r);
         // The sibling itself arrived unapproved, and is gated on its own.
         r = try c.run(&.{ "kb", "--run", ":extra" });
         c.check(r.code != 0 and std.mem.indexOf(u8, r.out, "added-later") == null and
@@ -2723,7 +2639,7 @@ pub fn main(init: std.process.Init) !void {
             const saved_exe = c.exe;
             c.exe = kbshow;
             r = try c.run(&.{});
-            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "who=[kb]") != null, "an exported action runs as a bare global command", r);
+            c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "shown-ran") != null, "an exported action runs as a bare global command", r);
             // Re-arm by editing the ACTION the export resolves through - a
             // comment elsewhere in the file is not this action's business, but
             // its own command line is. Otherwise `[bin]` would be a way to
@@ -2733,7 +2649,7 @@ pub fn main(init: std.process.Init) !void {
             c.exe = kbshow;
             r = try c.run(&.{});
             c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "--trust") != null and
-                std.mem.indexOf(u8, r.out, "who=[kb]") == null, "an edited project re-arms the gate behind its [bin] export", r);
+                std.mem.indexOf(u8, r.out, "shown-ran") == null, "an edited project re-arms the gate behind its [bin] export", r);
             c.exe = saved_exe;
             _ = try c.trust(&.{"kb"});
         } else {
@@ -2742,8 +2658,6 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // Leave nothing behind: --doctor below reports on the whole store.
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "ka.toml" })) catch {};
-        Io.Dir.cwd().deleteFile(io, join(&c, &.{ home, "env", "kb.toml" })) catch {};
     }
 
     // --- doctor: full, quiet, json -----------------------------------------------------

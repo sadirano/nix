@@ -62,7 +62,7 @@ pub fn render(arena: std.mem.Allocator, cfg: config.Config) ![]const u8 {
         \\`nix shared@<alias>`, never by searching the disk, and keep it out of git.
         \\
         \\**Full spec per command: `<cmd> --agent`, or `nix --agent <topic>`** (bare
-        \\`nix --agent` lists topics: actions, env, segments, state, ...).
+        \\`nix --agent` lists topics: actions, segments, state, ...).
         \\
         \\## Rules
         \\

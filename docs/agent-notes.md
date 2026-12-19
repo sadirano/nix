@@ -57,8 +57,8 @@ directly - every module except `main.zig` and `doctor.zig` is free of the
 `build_options` import and compiles standalone:
 
 ```powershell
-zig test src/env.zig
-zig test src/env.zig --test-filter "merge"
+zig test src/toml.zig
+zig test src/toml.zig --test-filter "gatherArray"
 ```
 
 `zig build e2e` has no filter at all; it drives the real exe as a child process
@@ -72,8 +72,8 @@ treatment.
 
 Manual runs mutate the user's live aliases, wrappers, and PATH. Point them at a
 scratch home first (`$env:NIX_HOME = "$env:TEMP\nix-scratch"`). `--init`,
-`--sync`, `--sync-bin` and `--secret` touch the real user PATH, `~/.nix/bin`, and
-the Windows Credential Manager, which is why the e2e harness excludes them.
+`--sync` and `--sync-bin` touch the real user PATH and `~/.nix/bin`, which is
+why the e2e harness excludes them.
 
 ## Architecture
 
@@ -122,11 +122,10 @@ Nearly every feature reads three layers, project-local first:
 | Feature | project (committed) | central (private) | machine-wide |
 |---|---|---|---|
 | actions | `<dir>/.nix/actions.toml` | `~/.nix/actions/<alias>.toml` | `~/.nix/actions/_default.toml` |
-| env | `<dir>/.nix/env.toml` | `~/.nix/env/<alias>.toml` (wins) | - |
 | segments | `<dir>/.nix/segments.toml` | `~/.nix/segments/<alias>.toml` | `~/.nix/segments.toml` (`scope = "global"` only) |
 
-Anything that arrives with a `git clone` - `.nix/actions.toml`, `.nix/scripts/`,
-`.nix/env.toml` - passes `provenance.zig` first:
+Anything that arrives with a `git clone` - `.nix/actions.toml` and
+`.nix/scripts/` - passes `provenance.zig` first:
 the first run shows the command and asks, and **without a console it refuses**.
 An agent's shell is such a console-less case, so an action you just wrote will
 not run for you until the user runs `nix --trust <alias>`. That is the gate
@@ -137,11 +136,11 @@ approve, asks once, and refuses without a console.
 
 `resolve.zig` (alias -> path, `@`-segments) is the hot path
 every command enters through. `run.zig` owns `aliasRunEnv`, the single choke
-point where env layers, context variables, `NIX_ALIAS`/`NIX_ALIAS_PATH` and the
+point where wildcard captures, `NIX_ALIAS`/`NIX_ALIAS_PATH` and the
 scripts-dir PATH prepend are injected - and where each is removed before the next
 injection so one run in a chain cannot leak its environment into the next.
 `store.zig` owns `aliases.toml`, which holds nothing but `[name]` tables with a
-single `path`; actions and env live in their own files rather than polluting it.
+single `path`; actions live in their own files rather than polluting it.
 Every TOML-shaped file is read through `toml.zig`, the one line-oriented
 reader (sections, `key = value`, comments, string arrays). It has two value
 rules on purpose: `unquote` decodes escapes and refuses a bare value, for

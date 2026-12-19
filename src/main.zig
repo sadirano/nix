@@ -33,8 +33,6 @@ const paste = @import("paste.zig");
 const bin_exports = @import("bin_exports.zig");
 const exports = @import("exports.zig");
 const palette = @import("palette.zig");
-const secret = @import("secret.zig");
-const env_zig = @import("env.zig");
 const grammar = @import("grammar.zig");
 const toml = @import("toml.zig");
 
@@ -347,7 +345,6 @@ fn dispatchSystem(app: *App, flag: []const u8, rest: [][]const u8) !u8 {
         .actions => palette.cmdActions(app, rest),
         .sync => init_zig.cmdSync(app),
         .sync_bin => bin_exports.cmdSyncBin(app),
-        .secret => secret.cmdSecret(app, rest),
         .trust => provenance.cmdTrust(app, rest),
         .agent => cmdAgent(app, rest),
         .quit => quit.cmdQuit(app, rest),
@@ -429,10 +426,6 @@ fn dispatchAlias(app: *App, alias: []const u8, rest: [][]const u8) !u8 {
         .grep => cmdGrep(app, alias, action_args),
         .find => cmdFind(app, alias, action_args),
         .paste => cmdPaste(app, alias, action_args),
-        .env => blk: {
-            const dir = (try resolveAliasPath(app, alias)) orelse break :blk 1;
-            break :blk env_zig.cmdEnv(app, alias, dir, action_args);
-        },
     };
 }
 
@@ -975,8 +968,7 @@ fn printUsage(app: *App) !void {
 /// commands (nix re-invoking itself for a preview pane) are skipped, and a help
 /// string with newlines continues on the next line, indented to its column.
 fn writeGrammarRows(w: *Io.Writer, comptime R: type, rows: []const R) !void {
-    // Two rows (--secret, --trust) have argument sketches three times longer
-    // than any other. Sizing the column to them would indent every description
+    // A few rows have argument sketches three times longer than any other. Sizing the column to them would indent every description
     // past half the terminal, so they overflow their column instead and push
     // only their own description right.
     const args_cap = 12;
@@ -1035,7 +1027,6 @@ test {
     _ = nav;
     _ = bin_exports;
     _ = agentdocs;
-    _ = env_zig;
     _ = grammar;
     _ = @import("png.zig"); // not imported by main.zig; reference so its tests run
     _ = @import("toml.zig"); // likewise

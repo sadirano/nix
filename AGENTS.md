@@ -15,11 +15,11 @@ relevant section before changing a subsystem.
 - **`zig build ci` is the gate** (fmt, release selftests, unit, e2e, portable
   build, linux canary). Run it before pushing. build.zig and
   `.github/workflows/ci.yml` move together.
-- For a single module: `zig test src/env.zig --test-filter "merge"`.
+- For a single module: `zig test src/toml.zig --test-filter "gatherArray"`.
 - **Never test against the real `~/.nix`.** Set
-  `$env:NIX_HOME = "$env:TEMP\nix-scratch"`. `--init`, `--sync`, `--sync-bin`
-  and `--secret` touch the real PATH and Credential Manager. Set
-  `$NIX_CLIPBOARD_FILE` for anything that yanks.
+  `$env:NIX_HOME = "$env:TEMP\nix-scratch"`. `--init`, `--sync` and
+  `--sync-bin` touch the real PATH. Set `$NIX_CLIPBOARD_FILE` for anything
+  that yanks.
 
 ## Invariants
 

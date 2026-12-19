@@ -1,5 +1,5 @@
 //! The trust ledger's read half (`~/.nix/trusted.toml`) and the hashing it is
-//! built on. Project actions, scripts and env.toml that arrive with a clone
+//! built on. Project actions and scripts that arrive with a clone
 //! may not run until their exact bytes are approved; provenance.zig decides
 //! what to record and writes the ledger.
 

@@ -21,7 +21,7 @@
 //!     unknown escape keeps the character after it. A bare or unterminated
 //!     value is refused (null), because a path missing its closing quote is
 //!     a broken file, not a path.
-//!   * `unquoteLoose` is for COMMAND LINES - `[actions]`, `[bin]`, `[env]`,
+//!   * `unquoteLoose` is for COMMAND LINES - `[actions]`, `[bin]`,
 //!     config.toml - where a backslash is a backslash (`"dir C:\new"` must
 //!     not become a newline) and a bare value is accepted as typed. One pair
 //!     of matching quotes comes off; nothing inside is decoded.

@@ -40,20 +40,19 @@ under `[shortcuts]` (see [1.9](#19-rename-the-commands)), substitute yours.
   - [2.8 Scripts in `.nix/scripts/`](#28-scripts-in-nixscripts)
   - [2.9 The palette: every action on the machine](#29-the-palette-every-action-on-the-machine)
   - [2.10 Administrator actions](#210-administrator-actions)
-- [Level 3 - Per-project environment and secrets](#level-3---per-project-environment-and-secrets)
-- [Level 4 - Sub-aliases and computed paths](#level-4---sub-aliases-and-computed-paths)
-  - [4.1 Static segments](#41-static-segments)
-  - [4.2 Inline values](#42-inline-values)
-  - [4.3 Wildcards: the folders decide the path](#43-wildcards-the-folders-decide-the-path)
-  - [4.4 The `shared@` drop](#44-the-shared-drop)
-- [Level 5 - Global commands (`[bin]` exports)](#level-5---global-commands-bin-exports)
-- [Level 6 - Automation and integration](#level-6---automation-and-integration)
-  - [6.1 Completion notifications](#61-completion-notifications)
-  - [6.2 Pinned shortcuts that don't lie](#62-pinned-shortcuts-that-dont-lie)
-  - [6.3 Scripting nix: `--no-prompt`, `--list-names`, `--which`](#63-scripting-nix---no-prompt---list-names---which)
-  - [6.4 Your prompt knows where you are](#64-your-prompt-knows-where-you-are)
-  - [6.5 AI coding agents](#65-ai-coding-agents)
-- [Level 7 - Complete workflows](#level-7---complete-workflows)
+- [Level 3 - Sub-aliases and computed paths](#level-3---sub-aliases-and-computed-paths)
+  - [3.1 Static segments](#31-static-segments)
+  - [3.2 Inline values](#32-inline-values)
+  - [3.3 Wildcards: the folders decide the path](#33-wildcards-the-folders-decide-the-path)
+  - [3.4 The `shared@` drop](#34-the-shared-drop)
+- [Level 4 - Global commands (`[bin]` exports)](#level-4---global-commands-bin-exports)
+- [Level 5 - Automation and integration](#level-5---automation-and-integration)
+  - [5.1 Completion notifications](#51-completion-notifications)
+  - [5.2 Pinned shortcuts that don't lie](#52-pinned-shortcuts-that-dont-lie)
+  - [5.3 Scripting nix: `--no-prompt`, `--list-names`, `--which`](#53-scripting-nix---no-prompt---list-names---which)
+  - [5.4 Your prompt knows where you are](#54-your-prompt-knows-where-you-are)
+  - [5.5 AI coding agents](#55-ai-coding-agents)
+- [Level 6 - Complete workflows](#level-6---complete-workflows)
 - [The trust model, in one page](#the-trust-model-in-one-page)
 - [Maintenance and troubleshooting](#maintenance-and-troubleshooting)
 - [Cheat sheet](#cheat-sheet)
@@ -69,14 +68,13 @@ nix has exactly three ideas:
 2. **Every command takes an alias first.** "Do *this* at *that place*":
    `o acme` (go), `e acme` (edit), `g acme TODO` (search), `x acme :test` (run).
    You never type a path again.
-3. **Everything else is layered files keyed by alias.** Actions, environment,
+3. **Everything else is layered files keyed by alias.** Actions,
    sub-directories and exports each live in small TOML files, found in up to
    three places:
 
    | | project (committed, travels with `git clone`) | central (private, `~/.nix/...`) | machine-wide |
    |---|---|---|---|
    | actions | `.nix/actions.toml` | `actions/<alias>.toml` | `actions/_default.toml` |
-   | env | `.nix/env.toml` | `env/<alias>.toml` (wins) | - |
    | segments | `.nix/segments.toml` | `segments/<alias>.toml` | `segments.toml` (`scope = "global"`) |
    | scripts | `.nix/scripts/` | `scripts/` | - |
 
@@ -141,11 +139,11 @@ Rules worth knowing:
 ```powershell
 o acme            # new shell rooted at acme; `exit` returns you where you were
 o                 # no alias: open ~/.nix in the editor
-o docs@acme       # jump to a sub-alias (Level 4)
+o docs@acme       # jump to a sub-alias (Level 3)
 ```
 
 On Windows `o` *stacks* a shell: the project's `.nix/scripts` are on PATH, its
-`.nix/env.toml` variables are set, and `NIX_ALIAS`/`NIX_ALIAS_PATH` are
+`NIX_ALIAS`/`NIX_ALIAS_PATH` are
 exported. Exit and all of it is gone - scoped per session, like a virtualenv
 for any kind of project. (Set `NIX_SHELL` to choose which shell `o` starts.)
 
@@ -252,7 +250,7 @@ x acme -o code .                    # start a program detached and return immedi
 ```
 
 You stay where you are; the command runs in the alias directory with the
-project's environment. This is the "I just need to pull that other repo"
+project's scripts on PATH. This is the "I just need to pull that other repo"
 command: `x lib git pull`.
 
 ### 1.8 Close the shell: `q`
@@ -514,90 +512,13 @@ trusted = ["hosts"]
 
 ---
 
-## Level 3 - Per-project environment and secrets
-
-Connection strings, API bases and tokens belong to the *project*, not to
-whatever shell you happened to open. Nothing to source.
-
-```toml
-# C:\code\acme\.nix\env.toml   (committed: the defaults that work for everyone)
-[env]
-DATABASE_URL = "postgres://localhost/acme_dev"
-API_BASE     = "https://staging.internal"
-ACME_TOKEN   = "${secret:acme-api}"
-```
-
-```toml
-# ~/.nix/env/acme.toml   (private: YOUR machine's overrides; wins per key)
-[env]
-DATABASE_URL = "postgres://box.local:5433/acme"
-```
-
-Every `o acme`, `x acme <cmd>` and `x acme :action` gets these variables.
-
-**Secrets never sit in a file.** Store them in the Windows Credential Manager:
-
-```powershell
-nix --secret set acme-api        # prompts; the value is never echoed
-nix --secret list                # names only
-nix --secret rm acme-api
-```
-
-`${secret:NAME}` is resolved only at the moment a child process is spawned. It
-also works inside action command lines:
-
-```toml
-[actions]
-publish = "npm publish --otp ${secret:npm-otp}"
-```
-
-**See exactly what a command will get, and from where:**
-
-```powershell
-nix acme --env
-```
-
-```
-  NAME          FROM     VALUE
-  ACME_TOKEN    project  ${secret:acme-api}
-  API_BASE      project  https://staging.internal
-  DATABASE_URL  central  postgres://box.local:5433/acme
-```
-
-Behaviour worth knowing:
-
-- An `x` with an unresolvable secret aborts before running; an `o` warns and
-  enters anyway.
-- `PATH`, `PATHEXT`, `COMSPEC` and `NIX_*` can't be set here.
-- A cloned `env.toml` sets nothing until approved (`nix --trust acme env`); the
-  command still runs, and nix tells you the variables were skipped.
-- Elevated actions get the whole env, secrets included (it travels on a command
-  line, which other programs can read).
-
-**Workflow: dev vs. staging vs. prod.** Keep one alias per target pointing at
-the same repo? No need - override one variable for one command instead:
-
-```powershell
-$env:API_BASE="https://prod.internal"; x acme :smoke
-```
-
-or give each environment its own action:
-
-```toml
-[actions]
-smoke-staging = "set API_BASE=https://staging.internal&& npm run smoke"
-smoke-prod    = "set API_BASE=https://prod.internal&& npm run smoke"
-```
-
----
-
-## Level 4 - Sub-aliases and computed paths
+## Level 3 - Sub-aliases and computed paths
 
 Aliases name projects; **segments** name places *inside* projects, written
 `segment@alias`. Every command understands them: `o docs@acme`,
 `g src@acme TODO`, `p shots@acme`, `x api@acme npm test`.
 
-### 4.1 Static segments
+### 3.1 Static segments
 
 ```toml
 # ~/.nix/segments/acme.toml   (or <acme>/.nix/segments.toml to share with the team)
@@ -644,7 +565,7 @@ alias, and only `~/.nix/segments/<alias>.toml` may set one: a project's
 Using a segment nobody defined yet seeds a skeleton for you in
 `~/.nix/segments/<alias>.toml`. `nix --contexts` lists the global ones.
 
-### 4.2 Inline values
+### 3.2 Inline values
 
 A segment can take a value with `segment:value@alias`, bound as `${segment}`:
 
@@ -666,7 +587,7 @@ defaults. So `region=eu o logs@api` can override a default for one command.
 
 Segments nest, innermost first: `o client:bob@projb`.
 
-### 4.3 Wildcards: the folders decide the path
+### 3.3 Wildcards: the folders decide the path
 
 When the thing you'd look up is already the folder layout - tickets under
 clients, ticket numbers unique - no script is needed. Put `*` in the template:
@@ -709,7 +630,7 @@ x t:1@tasks claude           # start an agent there; $client is set to A
 - Dot-directories (`.nix`, `.git`) never match `*`. It runs nothing, so it
   needs no `--trust`.
 
-### 4.4 The `shared@` drop
+### 3.4 The `shared@` drop
 
 Built in for every alias: `shared@acme` is `<acme>/.nix/shared/`, a handoff
 folder between you and your tools/agents. Add `.nix/shared/` to your global
@@ -722,7 +643,7 @@ o shared@acme             # see what it left you
 
 ---
 
-## Level 5 - Global commands (`[bin]` exports)
+## Level 4 - Global commands (`[bin]` exports)
 
 Turn a project's tool, or a saved action, into a command on your PATH without
 editing PATH.
@@ -791,9 +712,9 @@ Rules of the road:
 
 ---
 
-## Level 6 - Automation and integration
+## Level 5 - Automation and integration
 
-### 6.1 Completion notifications
+### 5.1 Completion notifications
 
 Every foreground `:action` can report how it ended - most usefully, when it
 *failed* while you were in another window:
@@ -830,7 +751,7 @@ $n.ShowBalloonTip(5000, "nix: $Status", $Message, 'Info')
 Start-Sleep 6; $n.Dispose()
 ```
 
-### 6.2 Pinned shortcuts that don't lie
+### 5.2 Pinned shortcuts that don't lie
 
 Make a Windows shortcut (Desktop, Start, taskbar, a Stream Deck button) whose
 target is:
@@ -843,7 +764,7 @@ or an exported action (`ship.exe`). If anything fails, the console **stays
 open** with the error ("press Enter") instead of flashing and vanishing.
 Success closes it. To hold on success too, end the chain with `:pause`.
 
-### 6.3 Scripting nix: `--no-prompt`, `--list-names`, `--which`
+### 5.3 Scripting nix: `--no-prompt`, `--list-names`, `--which`
 
 nix never blocks a script: without a console, or with `--no-prompt`, every
 picker prints its table and exits instead of asking.
@@ -864,7 +785,7 @@ nix --doctor && echo healthy              # non-zero exit on a core problem
 
 `--json` / `-j` asks for machine-readable output where a command has it.
 
-### 6.4 Your prompt knows where you are
+### 5.4 Your prompt knows where you are
 
 Every shell and command nix starts has `NIX_ALIAS` and `NIX_ALIAS_PATH`. For
 shells nix *didn't* start, `nix --which` answers from the current directory
@@ -882,7 +803,7 @@ function prompt {
 The same works for Starship custom modules, oh-my-posh segments or a tmux
 status line.
 
-### 6.5 AI coding agents
+### 5.5 AI coding agents
 
 `nix --init` writes `~/.nix/AGENTS.md`, teaching agents your command surface
 (with your renamed shortcuts). Wire it up yourself, e.g. for Claude Code in
@@ -904,7 +825,7 @@ session in the right place.
 
 ---
 
-## Level 7 - Complete workflows
+## Level 6 - Complete workflows
 
 Recipes that combine the levels above into a way of working.
 
@@ -946,7 +867,7 @@ With `[notify] on_finish` set, a 3-minute `:check` pings you when it breaks.
 
 ### Workflow C - Ticket-driven work
 
-1. A wildcard segment (Level 4.3) maps a ticket to its client folder; with
+1. A wildcard segment (Level 3.3) maps a ticket to its client folder; with
    no value it's a menu of your tickets.
 2. `o task@work` - pick today's ticket; you land in its folder.
 3. `p task:123@work repro` - screenshots and logs filed as you go.
@@ -962,9 +883,8 @@ With `[notify] on_finish` set, a 3-minute `:check` pings you when it breaks.
 git clone https://github.com/org/acme C:\code\acme
 nix acme C:\code\acme
 x acme :                   # what can this project do? (read-only listing)
-nix --trust acme           # review every action, script and env.toml; approve once
+nix --trust acme           # review every action and script; approve once
 nix --sync-bin             # install anything it exports, after review
-nix acme --env             # see what it will set; override privately in ~/.nix/env/acme.toml
 ```
 
 For a repo you write yourself, `nix --trust acme --always` stops asking for
@@ -972,8 +892,7 @@ good.
 
 ### Workflow E - Shipping a project to its users
 
-As a maintainer, commit `.nix/actions.toml`, `.nix/env.toml` and
-`.nix/scripts/` so every contributor (and their agents) gets the same
+As a maintainer, commit `.nix/actions.toml` and `.nix/scripts/` so every contributor (and their agents) gets the same
 `x acme :test`, `:serve`, `:release`:
 
 ```toml
@@ -1051,13 +970,10 @@ in one reviewable file.
 
 ### Workflow I - Team conventions with personal overrides
 
-- The repo commits `.nix/actions.toml` (build/test/serve), `.nix/env.toml`
-  (dev defaults, `${secret:...}` references) and `.nix/segments.toml`
-  (`docs`, `api`, ...).
+- The repo commits `.nix/actions.toml` (build/test/serve) and
+  `.nix/segments.toml` (`docs`, `api`, ...).
 - Each person adds `~/.nix/actions/acme.toml` (their own shortcuts; a name
-  the project also defines keeps the project's command), `~/.nix/env/acme.toml`
-  (their DB, their region; this one does win per key) and secrets via
-  `nix --secret set`.
+  the project also defines keeps the project's command).
 - Nobody commits a `.env`, nobody's local tweaks show up in `git status`.
 
 ### Workflow J - Clipboard as an inbox
@@ -1083,14 +999,12 @@ not consent to the *command*. So:
 |---|---|
 | `.nix/actions.toml` action | shows command + the scripts it runs, asks `y/N/e` (e = open them in the editor) |
 | `.nix/scripts/*` | same as its actions file |
-| `.nix/env.toml` | variables are skipped (with a notice); the command still runs |
 | `[bin]` export of a project action | withheld from `--sync-bin` until approved |
 
 - Approval is of the **exact bytes** - of the declaring file *and* the scripts
   it names. A `git pull` that changes either asks again. Per action, so editing
   `:deploy` doesn't re-arm `:build`.
-- `nix --trust acme` reviews and approves everything at once;
-  `nix --trust acme env` just its env.toml.
+- `nix --trust acme` reviews and approves everything at once.
 - `nix --trust acme --always` - standing trust for repos *you* write (stored in
   `[trust] always`). Edits, including an agent's, never ask again.
 - Without a console (scripts, agents, `--no-prompt`) nothing can be approved,
@@ -1118,7 +1032,7 @@ not consent to the *command*. So:
 | Testing configs without touching your real setup | `$env:NIX_HOME = "$env:TEMP\nix-scratch"` |
 
 Files under `~/.nix` you might edit by hand: `aliases.toml`, `config.toml`,
-`actions/*.toml`, `env/*.toml`, `segments.toml`, `segments/*.toml`,
+`actions/*.toml`, `segments.toml`, `segments/*.toml`,
 `scripts/`. Leave `bin/`, `exports.toml` and `trusted.toml` to nix. `AGENTS.md` is regenerated by `--sync`.
 
 ---
@@ -1132,7 +1046,7 @@ REGISTER / INSPECT
   nix acme --remove         forget              nix acme
 
 DAILY                                           ACTIONS
-  o acme        jump (shell with env+scripts)     x acme :test           run saved action
+  o acme        jump (shell with scripts)         x acme :test           run saved action
   e acme [f]    editor                            x acme :               pick acme's actions
   s acme [pat]  explorer / open files             x :   (x : deploy)     palette, all projects
   y acme [pat]  copy path / copy files            x acme :a :b :c        chain, stop on failure
@@ -1142,21 +1056,20 @@ DAILY                                           ACTIONS
   x acme cmd    run command there                 x acme myscript        .nix/scripts/myscript.*
   q             close this shell                  e acme : / e :         edit project / machine actions
 
-SEGMENTS                                        ENV & SECRETS
-  o docs@acme            static                   nix acme --env
-  o task:123@acme        inline value             nix --secret set|rm|list NAME
-  o task@acme            menu from a script       ${secret:NAME} in env.toml / actions
+SEGMENTS
+  o docs@acme            static
+  o task:123@acme        inline value
   o t:1@tasks            wildcard /${client=*}/${t=*}
   o shared@acme          built-in handoff dir
 
 SYSTEM
   nix --init | --sync | --sync-bin | --doctor | --actions [pat] | --contexts
-  nix --trust <alias> [env|segment] [--always]  | --agent [topic] | --edit | --version
+  nix --trust <alias> [--always]  | --agent [topic] | --edit | --version
   global flags: --no-prompt  --json/-j
 
 FILES (~/.nix)
   aliases.toml  config.toml  actions/_default.toml  actions/<alias>.toml
-  env/<alias>.toml  segments.toml  segments/<alias>.toml  scripts/
+  segments.toml  segments/<alias>.toml  scripts/
 PROJECT (<dir>/.nix)
-  actions.toml ([actions] [bash] [pwsh] [bin])  env.toml  segments.toml  scripts/  shared/
+  actions.toml ([actions] [bash] [pwsh] [bin])  segments.toml  scripts/  shared/
 ```

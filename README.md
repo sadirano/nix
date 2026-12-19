@@ -82,7 +82,6 @@ g acme invoice --all                       # search inside PDFs/office docs/arch
 f acme config                              # fuzzy-find files under the dir → fzf → open the selection
 q                                          # close this shell (see below)
 o docs@acme                                # jump to a sub-alias segment (see Sub-aliases below)
-nix acme --env                             # what the project's .nix/env.toml sets, and where each value came from
 nix --list                                 # show every alias
 nix --which                                # print the alias containing the cwd (reverse of resolve)
 nix --edit                                 # open ~/.nix in your editor
@@ -349,7 +348,7 @@ bash = 'C:/Program Files/Git/bin/bash.exe'
 pwsh = 'C:/Program Files/PowerShell/7/pwsh.exe'
 ```
 
-You don't have to write either file from scratch: **`e acme :` opens the project's, creating it from a commented template** when the alias has no actions yet, and **`e :` opens the machine-wide `~/.nix/actions/_default.toml`** the same way — the template is inert (every sample is commented out), and it points at the neighbours a project file grows into, `[bin]` and `.nix/env.toml`. `e acme :deploy` does the same one action at a time, seeding an empty stub for a name that doesn't exist yet and opening the file **on that declaration's line** — in your editor's own dialect (`+42`, `--goto file:42`), the same jump the search picker makes onto a match. Only the editor writes: `o acme :` and `x acme :` are the read-only forms of the same question.
+You don't have to write either file from scratch: **`e acme :` opens the project's, creating it from a commented template** when the alias has no actions yet, and **`e :` opens the machine-wide `~/.nix/actions/_default.toml`** the same way — the template is inert (every sample is commented out), and it points at the neighbours a project file grows into, `[bin]` and `.nix/scripts/`. `e acme :deploy` does the same one action at a time, seeding an empty stub for a name that doesn't exist yet and opening the file **on that declaration's line** — in your editor's own dialect (`+42`, `--goto file:42`), the same jump the search picker makes onto a match. Only the editor writes: `o acme :` and `x acme :` are the read-only forms of the same question.
 
 **Descriptions come from the comment above an action.** The command says what runs; the comment says *why*, and listings show it in a DESCRIPTION column:
 
@@ -465,7 +464,7 @@ Approving records those files' **current bytes**, so it runs silently from then 
 
 **Approval is per action, and it is of the bytes on disk right now.** Editing one action re-arms *that* action and leaves its siblings alone. Re-approving *supersedes* the old record rather than adding to it, so reverting a file to a version you once approved still asks: trust means "these bytes now", not "these bytes at some point in the past". Arguments are not part of the record — `x acme :build -- --release` is the same approval as `x acme :build`, because what arrived with the clone is the action, and the arguments came from you.
 
-**`--trust` shows what it approves.** It prints every action it would approve with its command text, every script those commands run and `env.toml` — then asks once, with the same `y/N/e` the inline prompt offers, and writes nothing until you say yes.
+**`--trust` shows what it approves.** It prints every action it would approve with its command text, and every script those commands run — then asks once, with the same `y/N/e` the inline prompt offers, and writes nothing until you say yes.
 
 Only the layer that travels is gated. `~/.nix/actions/<alias>.toml`, `_default.toml`, `~/.nix/scripts`, a project that lives under `~/.nix`, and anything you type as a literal command (`x acme git status`) run untouched — they're under your home directory or you wrote them just now, and there the provenance is you. Scripts get the same treatment as the actions file beside them, since gating `:build` while leaving `x acme build` open would only move the unreviewed code one filename over.
 
@@ -488,7 +487,7 @@ It spells out the reach before asking, and on a yes it writes the name into `~/.
 always = ["jpmine", "jap"]
 ```
 
-From then on that alias never raises the gate — not for its actions, its `.nix/scripts` or its `env.toml`; not for edits made after the grant; and not in a shell with no console. Be clear about what you're buying: an agent can edit a script in a standing-trusted repo and then run it without you having seen the change. That is the point for a repo you own, and exactly why the grant is per alias and opt-in rather than per parent directory — a directory would also trust whatever gets cloned into it next year.
+From then on that alias never raises the gate — not for its actions or its `.nix/scripts`; not for edits made after the grant; and not in a shell with no console. Be clear about what you're buying: an agent can edit a script in a standing-trusted repo and then run it without you having seen the change. That is the point for a repo you own, and exactly why the grant is per alias and opt-in rather than per parent directory — a directory would also trust whatever gets cloned into it next year.
 
 Two things it deliberately does not do. It **does not waive the elevated confirmation**: a `sudo` action still shows its line every run, because UAC names the shell rather than the command and that prompt is the only place the command is ever displayed. (`[confirm] trusted` remains the way to waive that one, for a specific action name.) And it **does not touch the per-file ledger**: delete the name from `config.toml` and the gate comes back exactly as strict as it was, with whatever was approved before still approved.
 
@@ -585,61 +584,6 @@ They fire only on success (a failed `p`/`y` already has your eyes on it) with `{
 
 For full scripts rather than one-liners, drop an executable in the alias's `.nix/scripts/` (or, kept out of the repo, `~/.nix/scripts/<alias>/` for that alias or `~/.nix/scripts/` for every alias) and run it by bare name — `x acme build` runs `<acme>/.nix/scripts/build.cmd`. The scripts dir is put on `PATH` in any alias context, so a project `build` shadows a global one, scripts can call each other, and **inside an `o acme` shell the project's own `build`/`clean`/… just work as commands**, with no global versions and scoped to that shell (exit it and they're gone). Project-local first, then `~/.nix/scripts/<alias>/`, then `~/.nix/scripts/`; on Windows the extension (`.cmd`/`.bat`/`.exe`/`.ps1`) is resolved for you.
 
-## Per-project environment (`.nix/env.toml`)
-
-A project usually needs more than a command: it needs a connection string, a region, an API base URL. Those belong to the *directory*, not to whichever shell you happened to open (direnv's job on Unix):
-
-```toml
-# <alias-dir>/.nix/env.toml   (commit it with the project)
-[env]
-DATABASE_URL = "postgres://localhost/dev"
-API_BASE     = "https://staging.internal"
-ACME_TOKEN   = "${secret:acme-api}"
-```
-
-Every `x acme <cmd>`, every `x acme :action`, and every `o acme` session gets them. Nothing to source, nothing to remember, and no `.env` file the repo has to gitignore.
-
-**The private layer wins.** `~/.nix/env/<alias>.toml` has the same `[env]` shape and overrides the committed file per key — deliberately the opposite of the actions rule. The committed file is the project's *defaults*, the thing that should work for everyone who clones it; the central file is the only place your machine's real database can go without dirtying the repo:
-
-```toml
-# ~/.nix/env/acme.toml   (private, never committed)
-[env]
-DATABASE_URL = "postgres://box.local:5433/acme"
-```
-
-Names match case-insensitively (Windows folds them anyway, so one variable can't quietly become two), and `nix acme --env` shows exactly what a command will see and where each value came from:
-
-```
-env for acme
-
-  project  C:\code\acme\.nix\env.toml
-            in use
-  central  C:\Users\me\.nix\env\acme.toml
-            in use
-
-  NAME          FROM     VALUE
-  ACME_TOKEN    project  ${secret:acme-api}
-  API_BASE      project  https://staging.internal
-  DATABASE_URL  central  postgres://box.local:5433/acme
-```
-
-**Credentials stay out of the file.** A value is literal text with one exception: `${secret:NAME}` is resolved from the Windows Credential Manager at the moment a command is spawned, exactly as it is in an action's command line. What nix guarantees is that the secret stays out of plain sight: out of `env.toml` and `actions.toml`, out of your shell history, and out of every listing — `--env` prints the reference (and tells you when nothing is stored under it). Once a command is spawned the value belongs to the program it was handed to, and nix does not try to protect it further. From `env.toml` it arrives as an environment variable; written into an action's command line it becomes part of that command line, which other programs on the machine can read (Task Manager shows it). Prefer `env.toml` when the program reads its credential from the environment, and put `${secret:NAME}` in the command when the program only takes it as an argument — that is a supported use, not a misuse. Manage secret values using `nix --secret set <NAME>` (prompts securely for the value and stores it in the Windows Credential Manager), `nix --secret rm <NAME>`, and `nix --secret list` (lists stored secret names only, never values). On an `x`, an unresolvable name **aborts before the spawn**. On an `o` it warns, drops that one variable, and still takes you there.
-
-`PATH`, `PATHEXT`, `COMSPEC` and anything starting with `NIX_` are refused, and say so. PATH is composed by `.nix/scripts` and `[bin]`, which nix rebuilds on every run; a value set here would be both overridden and later removed as stale. Names that aren't shell-referenceable at all (`my key`, `1BAD`) are refused too.
-
-**The committed file is gated, like everything else that arrives with a clone.** `.nix/env.toml` steers every command the project later runs, so until you approve its bytes it sets nothing — and nix says so once, then runs anyway:
-
-```
-nix: C:\code\acme\.nix\env.toml has not been approved - its variables were NOT set
-  read it, then run:  nix --trust acme env
-```
-
-It never refuses the command or the navigation over an environment file; the message says the variables were skipped. `nix --trust acme` approves it along with the project's actions and scripts; `nix --trust acme env` approves just this file. Any edit re-arms it. The file has its own approval record, so editing an action does not re-arm it. The central layer is under `~/.nix` and is never gated: you wrote it.
-
-`nix --doctor` has an Env section listing which aliases have layers, which are waiting for approval, which names were refused, and which referenced secrets have no value stored yet.
-
-An **elevated** (`sudo`) action gets the environment too, secrets included. Elevation carries variables in as a `set` prelude on a command line, which other programs on the machine can read; as with a secret in an action's command line, the value is the program's once nix hands it over.
-
 ## Global tools (`[bin]` exports)
 
 To make a tool built in one project runnable from anywhere, declare it in the project's committed `.nix/actions.toml`:
@@ -722,11 +666,9 @@ Other tools can point at the same file wherever they take custom instructions.
 
 `nix --init` (covered under Install) is idempotent — re-run it any time. `nix --sync` regenerates the agent guide and the command wrappers (plus the shell snippet on Unix-likes) after you move the binary or edit `config.toml`. `nix --version` prints the build version and OS/arch. `nix --help` lists everything.
 
-`nix --secret set|rm|list [NAME]` manages credential values stored securely in the Windows Credential Manager for actions and env to reference as `${secret:NAME}`.
-
 `nix --agent [topic]` prints the full specification and safety tier for an agent (or `<cmd> --agent`; bare `nix --agent` indexes all topics).
 
-`nix --doctor` (`-D`) is a read-only health check for when the `o <name>` picker misbehaves: build and wrapper state (stale wrappers, `~/.nix/bin` missing from PATH), which finder the picker will actually use and why, the resolved search roots, the optional tools (`bat`/`rg`/`rga`/editor), your config/alias state, the per-project `[env]` layers, and `[bin]` export drift. It exits non-zero if any core check fails, so `nix --doctor && …` works in scripts.
+`nix --doctor` (`-D`) is a read-only health check for when the `o <name>` picker misbehaves: build and wrapper state (stale wrappers, `~/.nix/bin` missing from PATH), which finder the picker will actually use and why, the resolved search roots, the optional tools (`bat`/`rg`/`rga`/editor), your config/alias state, and `[bin]` export drift. It exits non-zero if any core check fails, so `nix --doctor && …` works in scripts.
 
 `nix --which [path]` (`-w`) is resolve in reverse: it prints the alias whose directory contains the path (default: the current directory), deepest registered dir winning — made for prompts and status-line scripts that want to show "where am I, in alias terms". It's strictly read-only (no dir creation) and exits non-zero with empty stdout when no alias contains the path, so it's cheap and safe to poll. Often you don't even need it: every alias context nix starts — the `o <alias>` subshell, `x <alias> <cmd>`, a `:action` — already carries `NIX_ALIAS` (the alias name) and `NIX_ALIAS_PATH` (its directory) in the environment, computed once at launch.
 

@@ -9,11 +9,7 @@ const centralFile = @import("util.zig").centralFile;
 const toml = @import("toml.zig");
 
 /// One variable, from a `[contexts.vars]` default or a wildcard capture.
-///
-/// `secret` marks a value that must stay off an elevated command line.
-/// Static `[contexts.vars]` defaults are never secret: they sit in a config
-/// file in plaintext already.
-pub const Var = struct { key: []const u8, value: []const u8, secret: bool = false };
+pub const Var = struct { key: []const u8, value: []const u8 };
 
 /// One directory a wildcard segment matched. One match resolves directly;
 /// several make the segment a menu.

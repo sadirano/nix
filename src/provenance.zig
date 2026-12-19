@@ -21,7 +21,6 @@ const refs_zig = @import("refs.zig");
 const resolve = @import("resolve.zig");
 const run_zig = @import("run.zig");
 const compose = @import("compose.zig");
-const env_zig = @import("env.zig");
 const trust_review = @import("trust_review.zig");
 const confirm = @import("confirm.zig").confirm;
 
@@ -563,8 +562,8 @@ pub fn cmdTrust(app: *App, rest: [][]const u8) !u8 {
     for (rest) |a| {
         if (util.eqlFoldAscii(a, "--always")) always = true else try args.append(app.arena, a);
     }
-    if (args.items.len < 1 or args.items.len > 2 or (always and args.items.len != 1)) {
-        try app.err.writeAll("usage: nix --trust <alias> [env]   (approve an alias's project actions, scripts and env.toml as they stand)\n");
+    if (args.items.len != 1) {
+        try app.err.writeAll("usage: nix --trust <alias>   (approve an alias's project actions and scripts as they stand)\n");
         try app.err.writeAll("       nix --trust <alias> --always         (standing trust: stop asking about this alias at all)\n");
         return 1;
     }
@@ -583,15 +582,10 @@ pub fn cmdTrust(app: *App, rest: [][]const u8) !u8 {
         try app.out.writeAll("  Remove the name there to go back to per-file approval.\n");
         return 0;
     }
-    if (args.items.len == 2 and !util.eqlFoldAscii(args.items[1], "env")) {
-        try app.err.print("nix: --trust {s} {s}: the only named form is `env`\n", .{ alias, args.items[1] });
-        return 1;
-    }
     var plan: Plan = .{};
     // Project actions and scripts approve together: one clone, one review, one
-    // command. `--trust <alias> env` asks about env.toml alone.
-    if (args.items.len < 2) try planProject(app, alias, dir, &plan);
-    try env_zig.planEnv(app, alias, dir, &plan);
+    // command.
+    try planProject(app, alias, dir, &plan);
     if (plan.grants.items.len == 0) {
         try app.err.writeAll("nothing new to approve\n");
         return 0;
@@ -630,7 +624,6 @@ fn grantStanding(app: *App, alias: []const u8, dir: []const u8) !u8 {
     try app.out.writeAll("Standing trust stops nix asking about this alias at all. It covers:\n");
     try app.out.writeAll("  - its project actions and the scripts they run\n");
     try app.out.writeAll("  - bare-name scripts in .nix/scripts/\n");
-    try app.out.writeAll("  - .nix/env.toml, which sets variables for every command run there\n");
     try app.out.writeAll("...as they stand AND as they are edited later, by anyone, including in a\n");
     try app.out.writeAll("shell with no console - so an agent that edits a script here can then run it\n");
     try app.out.writeAll("without a person seeing the change. Grant it for repos you write, not clones.\n");

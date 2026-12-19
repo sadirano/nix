@@ -65,8 +65,8 @@ pub const Config = struct {
     /// against an agent's typo.
     confirm_create_dirs: bool = true,
     /// [trust] always: aliases whose project files never raise nix's approval
-    /// prompt - their actions, scripts, env.toml and context segments run as
-    /// they stand, including edits made later and in shells with no console.
+    /// prompt - their actions and scripts run as they stand, including edits
+    /// made later and in shells with no console.
     ///
     /// The provenance gate exists for bytes that arrived with a `git clone`.
     /// For a repo the user WRITES, every edit re-arms it. Standing trust says
@@ -670,8 +670,8 @@ pub fn renderTrustAlways(arena: std.mem.Allocator, existing: []const u8, names: 
         const block =
             \\
             \\# [trust] always names the aliases whose project files never raise nix's
-            \\# approval prompt - their actions, scripts and env.toml run as they
-            \\# stand, including edits made later and in shells with no
+            \\# approval prompt - their actions and scripts run as they stand,
+            \\# including edits made later and in shells with no
             \\# console. The gate exists for code that arrived with a clone; these are
             \\# repos you write. An elevated (sudo) action still confirms every time.
             \\[trust]

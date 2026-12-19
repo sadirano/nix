@@ -27,7 +27,6 @@ pub const SystemVerb = enum {
     init,
     sync,
     sync_bin,
-    secret,
     trust,
     agent,
     quit,
@@ -51,13 +50,11 @@ pub const ActionVerb = enum {
     run,
     grep,
     find,
-    env,
     remove,
 };
 
 /// Process-wide flags any sub-parser silently accepts.
 pub const GlobalFlag = enum { no_prompt, json };
-pub const WriteFlag = enum { global };
 
 /// internal commands are real and dispatched, but are nix re-invoking itself
 /// (fzf preview panes) rather than anything a user or agent types. They are
@@ -89,7 +86,6 @@ pub fn Row(comptime Verb: type) type {
 pub const System = Row(SystemVerb);
 pub const Action = Row(ActionVerb);
 pub const Global = Row(GlobalFlag);
-pub const Write = Row(WriteFlag);
 
 // ---- the tables -------------------------------------------------------------
 
@@ -105,8 +101,7 @@ pub const system = [_]System{
     .{ .flags = &.{ "--init", "-I" }, .verb = .init, .help = "set up ~/.nix, wrappers, and PATH", .spec = "" },
     .{ .flags = &.{ "--sync", "-S" }, .verb = .sync, .help = "regenerate wrappers and generated files", .spec = "" },
     .{ .flags = &.{"--sync-bin"}, .verb = .sync_bin, .help = "install projects' [bin] exports into ~/.nix/bin", .spec = "--sync-bin" },
-    .{ .flags = &.{"--secret"}, .verb = .secret, .args = "set|rm|list [NAME]", .help = "manage ${secret:NAME} values for actions (Windows Credential Manager)", .spec = "--secret" },
-    .{ .flags = &.{"--trust"}, .verb = .trust, .args = "<alias> [env]", .help = "approve an alias's project actions, scripts and env.toml as they stand\nadd --always to stop asking about that alias for good ([trust] always in config.toml)", .spec = "" },
+    .{ .flags = &.{"--trust"}, .verb = .trust, .args = "<alias>", .help = "approve an alias's project actions and scripts as they stand\nadd --always to stop asking about that alias for good ([trust] always in config.toml)", .spec = "" },
     .{ .flags = &.{"--agent"}, .verb = .agent, .args = "[topic]", .help = "full command spec for an agent (`<cmd> --agent` works too)", .spec = "" },
     .{ .flags = &.{"--quit"}, .verb = .quit, .args = "[--dry-run]", .help = "close the shell this ran in (the `q` command)", .spec = "q" },
     .{ .flags = &.{ "--version", "-v" }, .verb = .version, .help = "print version and platform", .spec = "" },
@@ -127,7 +122,6 @@ pub const actions = [_]Action{
     .{ .flags = &.{ "--run", "-r" }, .verb = .run, .args = "<cmd>", .help = "run a command at the dir (`:name` runs a saved action)", .spec = "x" },
     .{ .flags = &.{ "--grep", "-g" }, .verb = .grep, .args = "<pat>", .help = "ripgrep search (add --all/-a to search via rga)", .spec = "g" },
     .{ .flags = &.{ "--find", "-f" }, .verb = .find, .args = "[pat]", .help = "fuzzy-find files", .spec = "f" },
-    .{ .flags = &.{"--env"}, .verb = .env, .help = "print the project's environment (.nix/env.toml), with provenance", .spec = "env" },
     .{ .flags = &.{ "--remove", "--rm" }, .verb = .remove, .help = "forget the alias", .spec = "" },
 };
 
@@ -142,11 +136,6 @@ pub const globals = [_]Global{
         .spec = "",
     },
     .{ .flags = &.{ "--json", "-j" }, .verb = .json, .help = "machine-readable output where a command has it", .spec = "" },
-};
-
-/// `--global` belongs to the write command, not the process-wide modifiers.
-pub const write_flags = [_]Write{
-    .{ .flags = &.{"--global"}, .verb = .global, .help = "save for every alias", .spec = "jobs" },
 };
 
 /// Flags a sub-command parses for itself, and the form that would work. They
@@ -204,10 +193,6 @@ pub fn isGlobal(flag: []const u8) bool {
     return lookup(GlobalFlag, &globals, flag) != null;
 }
 
-pub fn writeFlag(flag: []const u8) ?WriteFlag {
-    return lookup(WriteFlag, &write_flags, flag);
-}
-
 /// flagFor returns an action's canonical spelling - the inverse of aliasAction,
 /// used when the multicall layer rewrites `g acme pat` into the canonical
 /// `nix acme --grep pat`.
@@ -221,7 +206,7 @@ pub fn flagFor(verb: ActionVerb) []const u8 {
 /// knows reports whether a token is a flag nix accepts anywhere - the universe
 /// the agentdocs safe_form lint checks against.
 pub fn knows(flag: []const u8) bool {
-    return systemVerb(flag) != null or aliasAction(flag) != null or isGlobal(flag) or writeFlag(flag) != null or impliedAction(flag) != null;
+    return systemVerb(flag) != null or aliasAction(flag) != null or isGlobal(flag) or impliedAction(flag) != null;
 }
 
 // ---- rendering --------------------------------------------------------------
@@ -284,19 +269,17 @@ test "every flag resolves to its verb, unknown flags to null" {
 
     try std.testing.expect(isGlobal("--no-prompt"));
     try std.testing.expect(!isGlobal("-q"));
-    try std.testing.expectEqual(WriteFlag.global, writeFlag("--global").?);
-    try std.testing.expect(writeFlag("--bogus") == null);
 
     try std.testing.expect(knows("--list"));
     try std.testing.expect(knows("--grep"));
     try std.testing.expect(knows("--no-prompt"));
     try std.testing.expect(knows("--outside"));
-    try std.testing.expect(knows("--global"));
+    try std.testing.expect(!knows("--global"));
     try std.testing.expect(!knows("--bogus"));
 }
 
 test "no flag is claimed by two rows of the same table" {
-    inline for (.{ .{ SystemVerb, &system }, .{ ActionVerb, &actions }, .{ GlobalFlag, &globals }, .{ WriteFlag, &write_flags } }) |pair| {
+    inline for (.{ .{ SystemVerb, &system }, .{ ActionVerb, &actions }, .{ GlobalFlag, &globals } }) |pair| {
         const rows = pair[1];
         for (rows, 0..) |a, i| {
             for (a.flags) |fa| {
@@ -309,7 +292,7 @@ test "no flag is claimed by two rows of the same table" {
 }
 
 test "every verb has exactly one row" {
-    inline for (.{ .{ SystemVerb, &system }, .{ ActionVerb, &actions }, .{ GlobalFlag, &globals }, .{ WriteFlag, &write_flags } }) |pair| {
+    inline for (.{ .{ SystemVerb, &system }, .{ ActionVerb, &actions }, .{ GlobalFlag, &globals } }) |pair| {
         const Verb = pair[0];
         const rows = pair[1];
         for (std.enums.values(Verb)) |v| {

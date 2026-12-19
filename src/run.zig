@@ -12,10 +12,8 @@ const actions = @import("actions.zig");
 const resolve = @import("resolve.zig");
 const config = @import("config.zig");
 const notify = @import("notify.zig");
-const secret = @import("secret.zig");
 const segments = @import("segments.zig");
 const provenance = @import("provenance.zig");
-const env_zig = @import("env.zig");
 const interrupt = @import("interrupt.zig");
 const compose = @import("compose.zig");
 
@@ -113,7 +111,7 @@ fn runOnce(app: *App, alias: []const u8, target: []const u8, argv: [][]const u8,
         }
     }
     resolved = try wrapPs1(app, resolved);
-    const env = (try aliasRunEnv(app, alias, target, .run)) orelse return 1;
+    const env = try aliasRunEnv(app, alias, target);
     try app.out.flush();
     if (outside) {
         proc.runDetachedEnv(app.io, resolved, target, false, env) catch |e| {
@@ -426,23 +424,19 @@ pub fn stripSudo(command: []const u8) ?[]const u8 {
 /// aliasRunEnv returns the environment for running in an alias context: the
 /// process env with the scriptDirs prepended to
 /// PATH, NIX_ALIAS/NIX_ALIAS_PATH so children know their context, and the
-/// project's own environment (env.zig).
+/// variables a wildcard segment captured.
 ///
 /// Everything it puts is recorded in one scope (app.injected) and restored at
 /// the top of the next call, so repeated runs never stack scripts dirs, and a
-/// chain never hands one link's alias, env.toml or context to the next.
+/// chain never hands one link's alias or captures to the next.
 /// Restored rather than removed, because a name may have been the user's own
-/// before nix wrote over it. Returns app.env(), or null when `mode` is `.run`
-/// and a `${secret:NAME}` could not be resolved - the caller must then abort
-/// without spawning, the reason having been printed. Runs only on the
-/// run/navigate paths, so the resolve hot path pays nothing.
-pub fn aliasRunEnv(app: *App, alias: []const u8, dir: []const u8, mode: env_zig.Mode) !?*std.process.Environ.Map {
+/// before nix wrote over it. Returns app.env(). Runs only on the run/navigate
+/// paths, so the resolve hot path pays nothing.
+pub fn aliasRunEnv(app: *App, alias: []const u8, dir: []const u8) !*std.process.Environ.Map {
     try app_zig.restoreVars(app, app.injected);
     app.injected = &.{};
-    app.env_vars = &.{};
     var scope: std.ArrayList(app_zig.SavedVar) = .empty;
-    // Whatever happens below, what was put is what gets undone next time -
-    // including the half of an env.toml that made it in before a missing secret.
+    // Whatever happens below, what was put is what gets undone next time.
     defer app.injected = scope.items;
 
     const sep = if (proc.is_windows) ";" else ":";
@@ -453,12 +447,6 @@ pub fn aliasRunEnv(app: *App, alias: []const u8, dir: []const u8, mode: env_zig.
         try app_zig.putSaved(app, &scope, "NIX_ALIAS", alias);
         try app_zig.putSaved(app, &scope, "NIX_ALIAS_PATH", dir);
     }
-    // The project's own environment (.nix/env.toml + ~/.nix/env/<alias>.toml).
-    // After PATH and NIX_ALIAS, which are nix's own and which env.toml may not
-    // name; before the wildcard captures below, so a captured value outranks
-    // static configuration. A run whose secret cannot be resolved
-    // stops here, before anything is spawned.
-    if ((try env_zig.inject(app, alias, dir, mode, &scope)) == null) return null;
     // Variables a wildcard segment captured (resolve.zig).
     for (app.ctx_vars) |kv| try app_zig.putSaved(app, &scope, kv.key, kv.value);
     return app.env();
@@ -597,18 +585,13 @@ fn mergeLayers(app: *App, paths: []const []const u8, merged: *std.ArrayList(acti
 /// the alias context for NIX_ALIAS; `name` labels the action in messages ("" for
 /// a literal command); `outside` runs it in a window of its own.
 ///
-/// `${secret:NAME}` placeholders (see secret.zig) are expanded here — the one
-/// choke point every named action passes through, foreground or detached — so
-/// a resolved credential exists only for the duration of this call and never
-/// reaches listings or [notify] messages (those all read the raw,
-/// unexpanded command string). An unresolved name aborts before spawn.
 pub fn runShellString(app: *App, command: []const u8, alias: []const u8, dir: []const u8, name: []const u8, outside: bool, shell: actions.Shell) !u8 {
     const cmd = (try prepare(app, shell, command)) orelse return 1;
     // An elevated action is never a foreground run, asked for or not: UAC hands
     // back a separate process under a different token, and it cannot write into
     // this console. It gets a window, like `--outside` does.
     if (outside or stripSudo(cmd) != null) return startWindowed(app, cmd, alias, dir, name);
-    const env = (try aliasRunEnv(app, alias, dir, .run)) orelse return 1;
+    const env = try aliasRunEnv(app, alias, dir);
     try app.out.flush();
     if (name.len > 0) {
         app.last_alias = alias;
@@ -666,11 +649,11 @@ fn inShell(app: *App, shell: actions.Shell, command: []const u8) !?[]const u8 {
 /// here: `--outside`, a palette multi-pick, and every elevated action. The
 /// child gets a console of its own, so its output is visible.
 fn startWindowed(app: *App, command: []const u8, alias: []const u8, dir: []const u8, name: []const u8) !u8 {
-    const env = (try aliasRunEnv(app, alias, dir, .run)) orelse return 1;
+    const env = try aliasRunEnv(app, alias, dir);
     try app.out.flush();
     if (stripSudo(command)) |bare| {
         const comspec = env.get("COMSPEC") orelse "cmd.exe";
-        const line = try elevatedCommand(app.arena, app.home, app.env_vars, app.ctx_vars, bare, alias, dir);
+        const line = try elevatedCommand(app.arena, app.home, app.ctx_vars, bare, alias, dir);
         proc.spawnElevated(app.arena, line, dir, comspec) catch |e| {
             switch (e) {
                 error.ElevationDeclined => try app.err.writeAll("nix: elevation declined - nothing was run\n"),
@@ -704,15 +687,10 @@ fn started(app: *App, alias: []const u8, name: []const u8, elevated: bool) !u8 {
 /// whose own PATH is the administrator's. Prepending the script dirs to that is
 /// right; overwriting it with ours would be a lie about whose session this is.
 ///
-/// The project's env.toml variables and the context variables travel too -
-/// an elevated deploy needs its DATABASE_URL like any other - secrets
-/// included. A command line is readable in the process list, and nix leaves
-/// that to the user: it keeps secrets out of files and listings, not out of
-/// the programs it hands them to.
+/// A wildcard segment's captured variables travel too.
 fn elevatedCommand(
     arena: std.mem.Allocator,
     home: []const u8,
-    env_vars: []const app_zig.EnvVar,
     ctx_vars: []const segments.Var,
     command: []const u8,
     alias: []const u8,
@@ -723,9 +701,6 @@ fn elevatedCommand(
     if (alias.len > 0) {
         try setVar(arena, &buf, "NIX_ALIAS", alias);
         try setVar(arena, &buf, "NIX_ALIAS_PATH", dir);
-    }
-    for (env_vars) |kv| {
-        try setVar(arena, &buf, kv.key, kv.value);
     }
     for (ctx_vars) |kv| {
         try setVar(arena, &buf, kv.key, kv.value);
@@ -744,26 +719,16 @@ fn setVar(arena: std.mem.Allocator, buf: *std.ArrayList(u8), key: []const u8, va
 }
 
 /// prepare turns an action's command, arguments and references already in
-/// place, into the line that is spawned: secrets expanded, then wrapped for its
-/// shell. Both launch paths come through here.
+/// place, into the line that is spawned, wrapped for its shell. Both launch
+/// paths come through here. A `${secret:` reference is refused: nix no longer
+/// resolves one, and running the line with the placeholder in it would hand
+/// the literal text to the command.
 fn prepare(app: *App, shell: actions.Shell, command: []const u8) !?[]const u8 {
-    const expanded = (try expandSecrets(app, command)) orelse return null;
-    return inShell(app, shell, expanded);
-}
-
-/// expandSecrets resolves an action's `${secret:NAME}` placeholders, or reports
-/// the unknown name and returns null. Every path that spawns a command string
-/// goes through here, so a resolved credential exists only for the length of
-/// that spawn and never reaches a listing or a [notify] message.
-fn expandSecrets(app: *App, command: []const u8) !?[]const u8 {
-    var cred_ctx = secret.CredResolveCtx{ .arena = app.arena };
-    switch (try secret.expandSecrets(app.arena, command, secret.credentialResolver(&cred_ctx))) {
-        .ok => |s| return s,
-        .missing => |name| {
-            try app.err.print("nix: unknown secret \"{s}\" - run: nix --secret set {s}\n", .{ name, name });
-            return null;
-        },
+    if (std.mem.indexOf(u8, command, "${secret:") != null) {
+        try app.err.writeAll("nix: this action uses ${secret:NAME}, which nix no longer resolves - put the value where the command can read it\n");
+        return null;
     }
+    return inShell(app, shell, command);
 }
 
 /// startInNewShell launches an action in a shell of ITS OWN - a new console
@@ -863,7 +828,7 @@ test "elevatedCommand: the alias context is carried in, PATH extended not replac
     defer arena_state.deinit();
     const a = arena_state.allocator();
 
-    const line = try elevatedCommand(a, "H", &.{}, &.{}, "install.ps1", "acme", "D");
+    const line = try elevatedCommand(a, "H", &.{}, "install.ps1", "acme", "D");
     // The command itself is last and untouched - everything before it is prelude.
     try std.testing.expect(std.mem.endsWith(u8, line, "install.ps1"));
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"NIX_ALIAS=acme\"") != null);
@@ -874,28 +839,18 @@ test "elevatedCommand: the alias context is carried in, PATH extended not replac
     // A value that would break out of its own quotes is dropped, not escaped:
     // this string is about to be parsed by a shell running as administrator.
     const hostile = [_]segments.Var{.{ .key = "K", .value = "x\" & del /q *" }};
-    const guarded = try elevatedCommand(a, "H", &.{}, &hostile, "install.ps1", "acme", "D");
+    const guarded = try elevatedCommand(a, "H", &hostile, "install.ps1", "acme", "D");
     try std.testing.expect(std.mem.indexOf(u8, guarded, "del /q") == null);
 }
 
-test "elevatedCommand: env.toml and context variables travel, secrets included" {
+test "elevatedCommand: captured variables travel" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
 
-    const vars = [_]app_zig.EnvVar{
-        .{ .key = "DATABASE_URL", .value = "postgres://box/dev" },
-        .{ .key = "ACME_TOKEN", .value = "hunter2" },
-    };
-    const ctx = [_]segments.Var{
-        .{ .key = "CLIENT", .value = "northwind" },
-        .{ .key = "VAULT_TOKEN", .value = "s.abc123", .secret = true },
-    };
-    const line = try elevatedCommand(a, "H", &vars, &ctx, "deploy.ps1", "acme", "D");
-    try std.testing.expect(std.mem.indexOf(u8, line, "set \"DATABASE_URL=postgres://box/dev\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "set \"ACME_TOKEN=hunter2\"") != null);
+    const ctx = [_]segments.Var{.{ .key = "CLIENT", .value = "northwind" }};
+    const line = try elevatedCommand(a, "H", &ctx, "deploy.ps1", "acme", "D");
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"CLIENT=northwind\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "set \"VAULT_TOKEN=s.abc123\"") != null);
 }
 
 test "applyArgs: appended by default, substituted where the command asks" {

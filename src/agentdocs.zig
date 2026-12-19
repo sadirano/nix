@@ -563,31 +563,6 @@ pub const specs = [_]Spec{
         .see_also = &.{"state"},
     },
     .{
-        .topic = "--secret",
-        .args = "set|rm|list [NAME]",
-        .summary = "manage ${secret:NAME} values used by actions",
-        .safety = .user_surface,
-        .detail =
-        \\Stores named secrets in the Windows Credential Manager for actions to
-        \\reference as ${secret:NAME}. The value is never written to
-        \\actions.toml, so the file stays safe to commit.
-        ,
-        .agent_use =
-        \\Write ${secret:NAME} into an action when it needs a credential, and
-        \\tell the user to run `nix --secret set NAME` themselves.
-        \\
-        \\Don't run `--secret set` yourself: it reads the value from a console
-        \\with echo off, so only the user can answer it. `nix --secret list`
-        \\(names only, no values) is safe.
-        ,
-        .suggest = "Tell the user to store it once: `nix --secret set DEPLOY_TOKEN`.",
-        .examples = &.{
-            "`nix --secret list` - names only, safe to run",
-            "`nix --secret set DEPLOY_TOKEN` - the user runs this, not you",
-        },
-        .see_also = &.{ "actions", "env" },
-    },
-    .{
         .topic = "--sync-bin",
         .args = "",
         .summary = "install projects' [bin] exports into ~/.nix/bin",
@@ -658,8 +633,7 @@ pub const specs = [_]Spec{
         \\~/.nix/scripts/<alias>/ holds private ones for that alias only, and
         \\~/.nix/scripts/ ones for every alias, in that order after the project.
         \\Machine-wide personal actions live in ~/.nix/actions/_default.toml at
-        \\lowest precedence, so they're available through any alias. Values may
-        \\reference ${secret:NAME}; see `--agent --secret`.
+        \\lowest precedence, so they're available through any alias.
         \\
         \\Arguments are appended to the command, or substituted into an {args}
         \\placeholder if it has one:
@@ -729,61 +703,7 @@ pub const specs = [_]Spec{
             "`${cmd:x} acme :` - list this project's actions",
             "`${cmd:x} acme :test` - run one",
         },
-        .see_also = &.{ "x", "--actions", "--secret", "--sync-bin", "env" },
-    },
-    .{
-        .topic = "env",
-        .summary = "per-project environment (.nix/env.toml)",
-        .safety = .safe,
-        .detail =
-        \\Variables that follow the DIRECTORY instead of the shell. Two layers:
-        \\
-        \\    <alias-dir>/.nix/env.toml    committed with the project
-        \\    ~/.nix/env/<alias>.toml      private to this machine
-        \\
-        \\    [env]
-        \\    DATABASE_URL = "postgres://localhost/dev"
-        \\    ACME_TOKEN   = "${secret:acme-api}"
-        \\
-        \\Both are injected into every `nix <alias> --run ...` and every
-        \\`o <alias>` session. The PRIVATE central file wins per key - the
-        \\committed file holds the project's defaults, and the central one is the
-        \\only way to override a value without dirtying the repo. Names match
-        \\case-insensitively.
-        \\
-        \\A value is literal text apart from ${secret:NAME}, which resolves at
-        \\injection time and never appears in a listing. PATH, PATHEXT, COMSPEC
-        \\and anything starting with NIX_ are refused: composing PATH is the job
-        \\of .nix/scripts and [bin].
-        \\
-        \\`nix <alias> --env` prints the merged result with per-key provenance,
-        \\showing secrets as the reference rather than the value.
-        \\
-        \\PROVENANCE: the project file arrives with a `git clone` and steers
-        \\everything the project later runs, so it must be approved before it may
-        \\set anything - `nix --trust <alias>` (or `nix --trust <alias> env`), and
-        \\any edit re-arms it. Until then nix says so once and runs WITHOUT that
-        \\layer; it never refuses to run or navigate over an env file. The central
-        \\file is under ~/.nix and is never gated.
-        ,
-        .agent_use =
-        \\Read it before assuming a command needs configuring: `nix <alias> --env`
-        \\is safe and prints no credentials. Inside a command started by
-        \\`--run`, the variables are simply there - don't re-read the file.
-        \\
-        \\Writing a project's .nix/env.toml is encouraged, like actions.toml. Put
-        \\a ${secret:NAME} reference in it for anything credential-shaped and
-        \\tell the user to run `nix --secret set NAME`, never a literal token.
-        \\
-        \\A file you just wrote is unapproved code like any other: it will not
-        \\inject until the user runs --trust, which is theirs to run.
-        ,
-        .suggest = "When a project needs configuration to run: put it in .nix/env.toml and point them at `nix <alias> --env`.",
-        .examples = &.{
-            "`nix acme --env` - the merged environment, with provenance",
-            "`nix --trust acme env` - the user approves the committed file",
-        },
-        .see_also = &.{ "actions", "--secret", "x" },
+        .see_also = &.{ "x", "--actions", "--sync-bin" },
     },
     .{
         .topic = "segments",
@@ -841,8 +761,8 @@ pub const specs = [_]Spec{
         \\~/.nix holds aliases.toml (name -> path), config.toml
         \\([shortcuts], [picker], [grep], [notify], [bin], [history]), history
         \\(distinct command lines, when [history] enabled), segments.toml,
-        \\trusted.toml (approvals), exports.toml (what --sync-bin installed), env/
-        \\(private per-alias environment layers), bin/ (the command wrappers plus
+        \\trusted.toml (approvals), exports.toml (what --sync-bin installed),
+        \\bin/ (the command wrappers plus
         \\[bin] exports, on PATH), and AGENTS.md - this guide's short form,
         \\regenerated by --sync.
         \\

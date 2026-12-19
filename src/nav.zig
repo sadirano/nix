@@ -30,9 +30,7 @@ pub fn enterDir(app: *App, alias: []const u8, dir: []const u8) !u8 {
         return 1;
     }
     const shell = interactiveShell(app);
-    // `.navigate`: a missing secret costs that one variable and a warning, never
-    // the shell itself.
-    const env = (try aliasRunEnv(app, alias, dir, .navigate)) orelse return 1;
+    const env = try aliasRunEnv(app, alias, dir);
     try app.out.flush();
     // cmd.exe rejects a UNC path as its working directory ("UNC paths are not
     // supported. Defaulting to Windows directory."). `pushd` maps the share to a

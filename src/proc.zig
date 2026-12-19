@@ -16,8 +16,7 @@ const STD_INPUT_HANDLE: u32 = @bitCast(@as(i32, -10));
 extern "kernel32" fn GetConsoleMode(hConsoleHandle: *anyopaque, lpMode: *u32) callconv(.winapi) i32;
 extern "kernel32" fn GetConsoleProcessList(lpdwProcessList: [*]u32, dwProcessCount: u32) callconv(.winapi) u32;
 
-/// interactive reports whether stdin is a real console - the same test
-/// secret.readSecretValue makes. A redirected or piped stdin gets EOF rather
+/// interactive reports whether stdin is a real console. A redirected or piped stdin gets EOF rather
 /// than an answer, and reading "" as a decision would be a refusal (or a
 /// confirmation) dressed up as one.
 pub fn interactive() bool {

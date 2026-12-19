@@ -63,7 +63,7 @@ const GMEM_MOVEABLE: UINT = 0x0002;
 // statically would force user32.dll (+ gdi32 …) to load on EVERY invocation,
 // adding startup cost to the resolve hot path. So we load user32 lazily via
 // LoadLibraryA/GetProcAddress (both kernel32) only when --yank/--paste runs
-// (secret.zig and winpath.zig make the same trade-off).
+// (winpath.zig makes the same trade-off).
 extern "kernel32" fn GlobalAlloc(uFlags: UINT, dwBytes: usize) callconv(.winapi) ?HANDLE;
 extern "kernel32" fn GlobalLock(hMem: HANDLE) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalUnlock(hMem: HANDLE) callconv(.winapi) BOOL;
