@@ -87,6 +87,14 @@ const Doc = struct {
     }
 };
 
+/// checkFailed records a subsystem check that could not run as a fail row, so
+/// an unreadable input fails the report instead of reading as "no findings".
+/// Returns no findings for the caller to render.
+fn checkFailed(comptime T: type, d: *Doc, label: []const u8, err: anyerror) ![]const T {
+    try d.row(.fail, label, try std.fmt.allocPrint(d.app.arena, "check could not run: {s}", .{@errorName(err)}));
+    return &.{};
+}
+
 /// renderHuman prints the aligned status report. Quiet keeps only warn/fail
 /// rows (and their sections) plus the summary — silence means healthy.
 fn renderHuman(app: *App, d: *Doc, quiet: bool) !void {
@@ -600,11 +608,11 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
     {
         // Same read-only load the injector uses, so the report cannot describe
         // an environment other than the one a command would actually get.
-        const adata = store.readAliasesFile(app.arena, app.io, app.home) catch "";
-        var findings: []const env_zig.Finding = &.{};
-        if (store.loadAliases(app.arena, adata)) |al| {
-            findings = env_zig.doctorFindings(app, al.items) catch &.{};
-        } else |_| {}
+        const findings: []const env_zig.Finding = blk: {
+            const adata = store.readAliasesFile(app.arena, app.io, app.home) catch |e| break :blk try checkFailed(env_zig.Finding, &d, "env", e);
+            const al = store.loadAliases(app.arena, adata) catch |e| break :blk try checkFailed(env_zig.Finding, &d, "env", e);
+            break :blk env_zig.doctorFindings(app, al.items) catch |e| try checkFailed(env_zig.Finding, &d, "env", e);
+        };
         for (findings) |f| {
             try d.row(switch (f.status) {
                 .ok => .ok,
@@ -618,7 +626,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
     {
         // The drift logic lives with the sync (bin_exports.zig) so the report
         // and `--sync-bin` can never disagree about what counts as current.
-        const findings = bin_exports.doctorFindings(app) catch &.{};
+        const findings = bin_exports.doctorFindings(app) catch |e| try checkFailed(bin_exports.Finding, &d, "exports", e);
         for (findings) |f| {
             try d.row(switch (f.status) {
                 .ok => .ok,
@@ -673,7 +681,11 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         const defaults = actions.loadFile(app.arena, app.io, try actions.defaultPath(app.arena, app.home)) catch &.{};
         var any = false;
         for (try jobs.scopes(app)) |scope| {
-            const list = jobs.scan(app, scope) catch continue;
+            const list = jobs.scan(app, scope) catch |e| {
+                _ = try checkFailed(u8, &d, try std.fmt.allocPrint(app.arena, "jobs/{s}", .{scope}), e);
+                any = true;
+                continue;
+            };
             for (list, 0..) |job, i| {
                 var duplicate = false;
                 for (list[0..i]) |earlier| if (store.eqlFoldAscii(earlier.name, job.name)) {

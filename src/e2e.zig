@@ -318,6 +318,24 @@ fn openExclusive(c: *Ctx, path: []const u8) !std.os.windows.HANDLE {
     } else unreachable;
 }
 
+/// A subsystem check that cannot run must fail the report, not read as a
+/// section with nothing to say.
+fn doctorFailedCheckRegressions(c: *Ctx, root: []const u8) !void {
+    const old_home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
+    defer c.env.put("NIX_HOME", old_home) catch {};
+    const home = join(c, &.{ root, "doctor-failed-check-home" });
+    try c.env.put("NIX_HOME", home);
+    try util.mkdirAll(c.io, join(c, &.{ home, "exports.toml" }));
+    // Under its own name: any other argv0 is looked up as a [bin] export,
+    // which reads the manifest before --doctor is reached.
+    const nix_exe = join(c, &.{ root, "doctor-failed-check-bin", if (proc.is_windows) "nix.exe" else "nix" });
+    try util.mkdirAll(c.io, std.fs.path.dirname(nix_exe).?);
+    try Io.Dir.cwd().copyFile(c.exe, Io.Dir.cwd(), nix_exe, c.io, .{});
+    const r = try c.runCommand(&.{ nix_exe, "--doctor" }, null);
+    c.check(r.code == 1 and std.mem.indexOf(u8, r.out, "[fail] exports") != null and
+        std.mem.indexOf(u8, r.out, "check could not run") != null, "--doctor fails when the export manifest cannot be read", r);
+}
+
 fn p1Regressions(c: *Ctx, root: []const u8) !void {
     if (comptime proc.is_windows) {
         const home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
@@ -4367,6 +4385,7 @@ pub fn main(init: std.process.Init) !void {
 
     const harness = try std.fs.path.resolve(arena, &.{ cwd_buf[0..cwd_len], args[0] });
     try sw3Regressions(&c, home, harness);
+    try doctorFailedCheckRegressions(&c, root);
     try p1Regressions(&c, root);
     std.debug.print("\ne2e: {d} checks, {d} failure(s), {d} skipped, {d} Windows-only\n", .{ c.checks, c.fails, c.skips, c.platform_skips });
     if (c.fails > 0) {
