@@ -194,6 +194,10 @@ pub const Loaded = struct {
     /// The project file exists, lives outside $home, and its bytes are not in
     /// the ledger: it contributed NOTHING to `merged`.
     project_untrusted: bool,
+    /// A layer that exists but could not be read: it contributed nothing, and
+    /// only --doctor reports it, since a run must still reach its directory.
+    project_err: ?anyerror = null,
+    central_err: ?anyerror = null,
 
     pub fn found(l: Loaded) bool {
         return l.project_body != null or l.central_body != null;
@@ -215,8 +219,10 @@ pub const Loaded = struct {
 pub fn load(app: *App, alias: []const u8, dir: []const u8) !Loaded {
     const ppath = try projectPath(app.arena, dir);
     const cpath = try centralPath(app.arena, app.home, alias);
-    const pbody = app_zig.readFileMaybe(app, ppath);
-    const cbody = app_zig.readFileMaybe(app, cpath);
+    var perr: ?anyerror = null;
+    var cerr: ?anyerror = null;
+    const pbody = readLayer(app, ppath, &perr);
+    const cbody = readLayer(app, cpath, &cerr);
 
     var usable: []const u8 = "";
     var untrusted = false;
@@ -238,6 +244,17 @@ pub fn load(app: *App, alias: []const u8, dir: []const u8) !Loaded {
         .project_body = pbody,
         .central_body = cbody,
         .project_untrusted = untrusted,
+        .project_err = perr,
+        .central_err = cerr,
+    };
+}
+
+/// readLayer is null for an absent file and for an unreadable one, recording
+/// the latter's error in `err`.
+fn readLayer(app: *App, path: []const u8, err: *?anyerror) ?[]const u8 {
+    return std.Io.Dir.cwd().readFileAlloc(app.io, path, app.arena, .unlimited) catch |e| {
+        if (e != error.FileNotFound) err.* = e;
+        return null;
     };
 }
 
@@ -407,7 +424,7 @@ pub fn secretNames(arena: std.mem.Allocator, raw: []const u8) ![]const []const u
 fn unsetSecrets(app: *App, raw: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (try secretNames(app.arena, raw)) |name| {
-        const v = secret.getSecret(app.arena, name) catch null;
+        const v = try secret.getSecret(app.arena, name);
         if (v == null) try out.append(app.arena, name);
     }
     return out.items;
@@ -416,10 +433,14 @@ fn unsetSecrets(app: *App, raw: []const u8) ![]const []const u8 {
 // ---- --doctor ------------------------------------------------------------------
 
 pub const Finding = struct {
-    status: enum { ok, warn, note },
+    status: enum { ok, warn, note, fail },
     label: []const u8,
     detail: []const u8,
 };
+
+fn failed(app: *App, out: *std.ArrayList(Finding), label: []const u8, comptime fmt: []const u8, args: anytype) !void {
+    try out.append(app.arena, .{ .status = .fail, .label = label, .detail = try std.fmt.allocPrint(app.arena, "check could not run: " ++ fmt, args) });
+}
 
 /// doctorFindings reports the env layers across every alias: what is in use,
 /// what is waiting for approval, which names were refused, and which referenced
@@ -429,7 +450,12 @@ pub fn doctorFindings(app: *App, aliases: []const store.Alias) ![]const Finding 
     var out: std.ArrayList(Finding) = .empty;
     for (aliases) |a| {
         const host = store.fromSlash(app.arena, a.path) catch a.path;
-        const l = load(app, a.name, host) catch continue;
+        const l = load(app, a.name, host) catch |e| {
+            try failed(app, &out, a.name, "{s}", .{@errorName(e)});
+            continue;
+        };
+        if (l.project_err) |e| try failed(app, &out, a.name, "read {s}: {s}", .{ l.project_path, @errorName(e) });
+        if (l.central_err) |e| try failed(app, &out, a.name, "read {s}: {s}", .{ l.central_path, @errorName(e) });
         if (!l.found()) continue;
         var layers: std.ArrayList([]const u8) = .empty;
         if (l.project_body != null) try layers.append(app.arena, "project");
@@ -458,7 +484,11 @@ pub fn doctorFindings(app: *App, aliases: []const store.Alias) ![]const Finding 
         }
         var unset: std.ArrayList([]const u8) = .empty;
         for (l.merged.entries) |e| {
-            for (unsetSecrets(app, e.raw) catch &.{}) |name| try noteName(app, &unset, name);
+            const names = unsetSecrets(app, e.raw) catch |err| {
+                try failed(app, &out, a.name, "secret lookup for {s}: {s}", .{ e.key, @errorName(err) });
+                continue;
+            };
+            for (names) |name| try noteName(app, &unset, name);
         }
         if (unset.items.len > 0) {
             try out.append(app.arena, .{

@@ -336,6 +336,57 @@ fn doctorFailedCheckRegressions(c: *Ctx, root: []const u8) !void {
         std.mem.indexOf(u8, r.out, "check could not run") != null, "--doctor fails when the export manifest cannot be read", r);
 }
 
+/// Each walk over aliases, actions, env layers and script headers turns an
+/// unreadable input into a fail row; the rest of the report still renders.
+fn doctorUnreadableInputRegressions(c: *Ctx, root: []const u8) !void {
+    const old_home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
+    defer c.env.put("NIX_HOME", old_home) catch {};
+
+    // aliases.toml that cannot be read: every section that walks the aliases
+    // fails, and the JSON form is still one parseable document.
+    {
+        const home = join(c, &.{ root, "doctor-unreadable-aliases" });
+        try c.env.put("NIX_HOME", home);
+        try util.mkdirAll(c.io, join(c, &.{ home, "aliases.toml" }));
+        const r = try c.run(&.{"--doctor"});
+        c.check(r.code == 1 and std.mem.indexOf(u8, r.out, "[fail] aliases") != null and
+            std.mem.indexOf(u8, r.out, "[fail] env") != null and std.mem.indexOf(u8, r.out, "[fail] actions") != null and
+            std.mem.indexOf(u8, r.out, "[ ok ] actions") == null and std.mem.indexOf(u8, r.out, "no script action problems") == null and
+            std.mem.indexOf(u8, r.out, "Paste hooks") != null, "--doctor reports an unreadable aliases.toml as fail rows and finishes", r);
+        const j = try c.run(&.{ "--doctor", "--json" });
+        const Report = struct { failures: usize };
+        const report = std.json.parseFromSliceLeaky(Report, c.arena, j.out, .{ .ignore_unknown_fields = true }) catch null;
+        c.check(j.code == 1 and report != null and report.?.failures >= 4, "--doctor --json reports an unreadable aliases.toml as failures", j);
+    }
+
+    // An alias whose private env and actions files cannot be read.
+    {
+        const home = join(c, &.{ root, "doctor-unreadable-layers" });
+        try c.env.put("NIX_HOME", home);
+        const project = join(c, &.{ root, "doctor-unreadable-project" });
+        try util.mkdirAll(c.io, project);
+        _ = try c.run(&.{ "unreadable", project });
+        try util.mkdirAll(c.io, join(c, &.{ home, "env", "unreadable.toml" }));
+        try util.mkdirAll(c.io, join(c, &.{ home, "actions", "unreadable.toml" }));
+        const r = try c.run(&.{"--doctor"});
+        c.check(r.code == 1 and std.mem.indexOf(u8, r.out, "[fail] unreadable") != null and
+            std.mem.indexOf(u8, r.out, "unreadable.toml") != null and std.mem.indexOf(u8, r.out, "[ ok ] actions") == null, "--doctor reports unreadable env and action layers as fail rows", r);
+    }
+
+    // A script action whose header cannot be read.
+    if (comptime proc.is_windows) {
+        const home = join(c, &.{ root, "doctor-unreadable-header" });
+        try c.env.put("NIX_HOME", home);
+        const script = join(c, &.{ home, "jobs", "_global", "locked.ps1" });
+        try writeFile(c, script, "# nix: uses=1\nWrite-Output hi\n");
+        const handle = try openExclusive(c, script);
+        defer std.os.windows.CloseHandle(handle);
+        const r = try c.run(&.{"--doctor"});
+        c.check(r.code == 1 and std.mem.indexOf(u8, r.out, "[fail] jobs") != null and
+            std.mem.indexOf(u8, r.out, "locked.ps1") != null and std.mem.indexOf(u8, r.out, "no script action problems") == null, "--doctor reports an unreadable script header as a fail row", r);
+    } else _ = c.windowsOnly("doctor unreadable script header");
+}
+
 fn p1Regressions(c: *Ctx, root: []const u8) !void {
     if (comptime proc.is_windows) {
         const home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
@@ -4386,6 +4437,7 @@ pub fn main(init: std.process.Init) !void {
     const harness = try std.fs.path.resolve(arena, &.{ cwd_buf[0..cwd_len], args[0] });
     try sw3Regressions(&c, home, harness);
     try doctorFailedCheckRegressions(&c, root);
+    try doctorUnreadableInputRegressions(&c, root);
     try p1Regressions(&c, root);
     std.debug.print("\ne2e: {d} checks, {d} failure(s), {d} skipped, {d} Windows-only\n", .{ c.checks, c.fails, c.skips, c.platform_skips });
     if (c.fails > 0) {

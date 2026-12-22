@@ -95,6 +95,48 @@ fn checkFailed(comptime T: type, d: *Doc, label: []const u8, err: anyerror) ![]c
     return &.{};
 }
 
+/// readFailed is checkFailed for one input file, naming it.
+fn readFailed(comptime T: type, d: *Doc, label: []const u8, path: []const u8, err: anyerror) ![]const T {
+    try d.row(.fail, label, try std.fmt.allocPrint(d.app.arena, "check could not run: read {s}: {s}", .{ path, @errorName(err) }));
+    return &.{};
+}
+
+fn loadAliasList(app: *App) !std.ArrayList(store.Alias) {
+    return store.loadAliases(app.arena, try store.readAliasesFile(app.arena, app.io, app.home));
+}
+
+/// ScopeScans scans each jobs scope once, so an unreadable scope is one fail
+/// row however many checks look into it.
+const ScopeScans = struct {
+    d: *Doc,
+    seen: std.ArrayList(struct { scope: []const u8, list: []const jobs.Job }) = .empty,
+
+    fn get(self: *ScopeScans, scope: []const u8) ![]const jobs.Job {
+        for (self.seen.items) |s| if (store.eqlFoldAscii(s.scope, scope)) return s.list;
+        const app = self.d.app;
+        const list: []const jobs.Job = jobs.scan(app, scope) catch |e| try checkFailed(jobs.Job, self.d, try std.fmt.allocPrint(app.arena, "jobs/{s}", .{scope}), e);
+        try self.seen.append(app.arena, .{ .scope = scope, .list = list });
+        return list;
+    }
+};
+
+/// AliasActions loads an alias's project and central action files once, on
+/// first use, reporting an unreadable one as a fail row.
+const AliasActions = struct {
+    d: *Doc,
+    loaded: std.ArrayList(struct { name: []const u8, acts: []const actions.Action }) = .empty,
+
+    fn get(self: *AliasActions, a: store.Alias) ![]const actions.Action {
+        for (self.loaded.items) |l| if (std.mem.eql(u8, l.name, a.name)) return l.acts;
+        const app = self.d.app;
+        const paths = try run_zig.actionPaths(app, a.name, a.path);
+        var acts: std.ArrayList(actions.Action) = .empty;
+        for (paths[0..2]) |p| try acts.appendSlice(app.arena, actions.loadFile(app.arena, app.io, p) catch |e| try readFailed(actions.Action, self.d, "jobs", p, e));
+        try self.loaded.append(app.arena, .{ .name = a.name, .acts = acts.items });
+        return acts.items;
+    }
+};
+
 /// renderHuman prints the aligned status report. Quiet keeps only warn/fail
 /// rows (and their sections) plus the summary — silence means healthy.
 fn renderHuman(app: *App, d: *Doc, quiet: bool) !void {
@@ -476,6 +518,10 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         }
     }
 
+    // One read serves every section that walks the aliases; a failure is a
+    // fail row in each of them.
+    const aliases_or = loadAliasList(app);
+
     try d.section("Config & data");
     {
         try d.row(.ok, "home", app.home);
@@ -531,9 +577,13 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
             }
         }
 
-        const adata = try store.readAliasesFile(app.arena, app.io, app.home);
-        const aliases = try store.loadAliases(app.arena, adata);
-        try d.row(.ok, "aliases", try std.fmt.allocPrint(app.arena, "{d} registered  ({s})", .{ aliases.items.len, try store.aliasesPath(app.arena, app.home) }));
+        const aliases: std.ArrayList(store.Alias) = if (aliases_or) |al| blk: {
+            try d.row(.ok, "aliases", try std.fmt.allocPrint(app.arena, "{d} registered  ({s})", .{ al.items.len, try store.aliasesPath(app.arena, app.home) }));
+            break :blk al;
+        } else |e| blk: {
+            _ = try readFailed(u8, &d, "aliases", try store.aliasesPath(app.arena, app.home), e);
+            break :blk .empty;
+        };
         // A stored `.nix` alias is shadowed by the built-in and does nothing;
         // if it points somewhere else it misleads, so report it.
         for (aliases.items) |a| if (store.isSelfAlias(a.name)) {
@@ -609,8 +659,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         // Same read-only load the injector uses, so the report cannot describe
         // an environment other than the one a command would actually get.
         const findings: []const env_zig.Finding = blk: {
-            const adata = store.readAliasesFile(app.arena, app.io, app.home) catch |e| break :blk try checkFailed(env_zig.Finding, &d, "env", e);
-            const al = store.loadAliases(app.arena, adata) catch |e| break :blk try checkFailed(env_zig.Finding, &d, "env", e);
+            const al = aliases_or catch |e| break :blk try checkFailed(env_zig.Finding, &d, "env", e);
             break :blk env_zig.doctorFindings(app, al.items) catch |e| try checkFailed(env_zig.Finding, &d, "env", e);
         };
         for (findings) |f| {
@@ -618,6 +667,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
                 .ok => .ok,
                 .warn => .warn,
                 .note => .note,
+                .fail => .fail,
             }, f.label, f.detail);
         }
     }
@@ -641,51 +691,73 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         // The same check a run prints before it starts, over every alias at
         // once, so a whole file can be fixed in one pass instead of one run at
         // a time.
-        const adata = store.readAliasesFile(app.arena, app.io, app.home) catch "";
+        const fails_before = d.fails;
         var any = false;
-        if (store.loadAliases(app.arena, adata)) |al| {
-            for (al.items) |a| {
-                const paths = try run_zig.actionPaths(app, a.name, a.path);
-                const project = actions.loadFile(app.arena, app.io, paths[0]) catch &.{};
-                for (actions.loadFile(app.arena, app.io, paths[1]) catch &.{}) |priv| {
-                    if (actions.find(project, priv.name) == null) continue;
-                    try d.row(.warn, a.name, try std.fmt.allocPrint(app.arena, ":{s} in {s} never runs - the project's .nix/actions.toml defines it too and wins; rename one", .{ priv.name, paths[1] }));
+        const aliases = aliases_or catch |e| blk: {
+            _ = try checkFailed(u8, &d, "actions", e);
+            break :blk std.ArrayList(store.Alias).empty;
+        };
+        for (aliases.items) |a| {
+            const paths = try run_zig.actionPaths(app, a.name, a.path);
+            const project = actions.loadFile(app.arena, app.io, paths[0]) catch |e| try readFailed(actions.Action, &d, a.name, paths[0], e);
+            const private = actions.loadFile(app.arena, app.io, paths[1]) catch |e| try readFailed(actions.Action, &d, a.name, paths[1], e);
+            for (private) |priv| {
+                if (actions.find(project, priv.name) == null) continue;
+                try d.row(.warn, a.name, try std.fmt.allocPrint(app.arena, ":{s} in {s} never runs - the project's .nix/actions.toml defines it too and wins; rename one", .{ priv.name, paths[1] }));
+                any = true;
+            }
+            // mergedActions skips an unreadable layer; the reads above have
+            // already failed the report for it.
+            const merged = run_zig.mergedActions(app, a.name, a.path, false, false) catch |e| try checkFailed(actions.Action, &d, a.name, e);
+            for (merged) |act| {
+                const why = compose.referenceProblem(app, a.name, a.path, act) catch |e| blk: {
+                    _ = try checkFailed(u8, &d, a.name, e);
+                    break :blk null;
+                };
+                if (why) |w| {
+                    try d.row(.warn, a.name, w);
                     any = true;
                 }
-                for (run_zig.mergedActions(app, a.name, a.path, false, false) catch &.{}) |act| {
-                    if (try compose.referenceProblem(app, a.name, a.path, act)) |why| {
-                        try d.row(.warn, a.name, why);
-                        any = true;
-                    }
-                    if (try compose.shorterForm(app, a.name, a.path, act.name, act.command)) |hint| {
-                        try d.row(.warn, a.name, hint);
-                        any = true;
-                    }
+                const hint = compose.shorterForm(app, a.name, a.path, act.name, act.command) catch |e| blk: {
+                    _ = try checkFailed(u8, &d, a.name, e);
+                    break :blk null;
+                };
+                if (hint) |h| {
+                    try d.row(.warn, a.name, h);
+                    any = true;
                 }
             }
-        } else |_| {}
-        const defaults = actions.loadFile(app.arena, app.io, try actions.defaultPath(app.arena, app.home)) catch &.{};
+        }
+        const defaults_path = try actions.defaultPath(app.arena, app.home);
+        const defaults = actions.loadFile(app.arena, app.io, defaults_path) catch |e| try readFailed(actions.Action, &d, actions.default_owner, defaults_path, e);
         for (defaults) |act| {
-            if (try compose.shorterForm(app, actions.default_owner, "", act.name, act.command)) |hint| {
-                try d.row(.warn, actions.default_owner, hint);
+            const hint = compose.shorterForm(app, actions.default_owner, "", act.name, act.command) catch |e| blk: {
+                _ = try checkFailed(u8, &d, actions.default_owner, e);
+                break :blk null;
+            };
+            if (hint) |h| {
+                try d.row(.warn, actions.default_owner, h);
                 any = true;
             }
         }
-        if (!any) try d.row(.ok, "actions", "none - every action is as short as nix can make it, and every reference resolves");
+        if (!any and d.fails == fails_before) try d.row(.ok, "actions", "none - every action is as short as nix can make it, and every reference resolves");
     }
 
     try d.section("Script actions  (~/.nix/jobs)");
     {
-        const adata = store.readAliasesFile(app.arena, app.io, app.home) catch "";
-        const aliases: std.ArrayList(store.Alias) = store.loadAliases(app.arena, adata) catch .empty;
-        const defaults = actions.loadFile(app.arena, app.io, try actions.defaultPath(app.arena, app.home)) catch &.{};
+        const fails_before = d.fails;
+        const aliases = aliases_or catch |e| blk: {
+            _ = try checkFailed(u8, &d, "jobs", e);
+            break :blk std.ArrayList(store.Alias).empty;
+        };
+        const defaults_path = try actions.defaultPath(app.arena, app.home);
+        const defaults = actions.loadFile(app.arena, app.io, defaults_path) catch |e| try readFailed(actions.Action, &d, "jobs", defaults_path, e);
+        var scans: ScopeScans = .{ .d = &d };
+        var alias_actions: AliasActions = .{ .d = &d };
         var any = false;
-        for (try jobs.scopes(app)) |scope| {
-            const list = jobs.scan(app, scope) catch |e| {
-                _ = try checkFailed(u8, &d, try std.fmt.allocPrint(app.arena, "jobs/{s}", .{scope}), e);
-                any = true;
-                continue;
-            };
+        const scopes = jobs.scopes(app) catch |e| try checkFailed([]const u8, &d, "jobs", e);
+        for (scopes) |scope| {
+            const list = try scans.get(scope);
             for (list, 0..) |job, i| {
                 var duplicate = false;
                 for (list[0..i]) |earlier| if (store.eqlFoldAscii(earlier.name, job.name)) {
@@ -696,7 +768,10 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
                     try d.row(.warn, "jobs", try std.fmt.allocPrint(app.arena, "jobs/{s} has {s} and {s} - keep one", .{ scope, pair.first.file, pair.second.file }));
                     any = true;
                 };
-                const header = jobs.readHeader(app, job) catch null;
+                const header = jobs.readHeader(app, job) catch |e| blk: {
+                    _ = try readFailed(u8, &d, "jobs", job.path, e);
+                    break :blk null;
+                };
                 if (header) |h| if (h.bad) |why| {
                     try d.row(.warn, "jobs", try std.fmt.allocPrint(app.arena, "jobs/{s}/{s}: bad nix: header ({s})", .{ scope, job.file, why }));
                     any = true;
@@ -704,8 +779,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
                 var shadowed_by: ?[]const u8 = null;
                 for (aliases.items) |alias| {
                     if (!std.mem.eql(u8, scope, "_global") and !store.eqlFoldAscii(scope, alias.name)) continue;
-                    const toml = run_zig.tomlActions(app, alias.name, alias.path) catch &.{};
-                    for (toml) |act| if (store.eqlFoldAscii(act.name, job.name)) {
+                    for (try alias_actions.get(alias)) |act| if (store.eqlFoldAscii(act.name, job.name)) {
                         shadowed_by = alias.name;
                         break;
                     };
@@ -716,7 +790,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
                         }
                     };
                     if (shadowed_by == null and std.mem.eql(u8, scope, "_global")) {
-                        for (jobs.scan(app, alias.name) catch &.{}) |local| if (store.eqlFoldAscii(local.name, job.name)) {
+                        for (try scans.get(alias.name)) |local| if (store.eqlFoldAscii(local.name, job.name)) {
                             shadowed_by = alias.name;
                             break;
                         };
@@ -729,9 +803,9 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
                 }
             }
         }
-        const waiting = (try jobs.candidates(app)).len;
+        const waiting = (jobs.candidates(app) catch |e| try checkFailed(jobs.Candidate, &d, "jobs", e)).len;
         if (waiting > 0) try d.row(.info, "jobs", try std.fmt.allocPrint(app.arena, "{d} script actions waiting for nix --clean", .{waiting}));
-        if (!any and waiting == 0) try d.row(.ok, "jobs", "no script action problems");
+        if (!any and waiting == 0 and d.fails == fails_before) try d.row(.ok, "jobs", "no script action problems");
     }
 
     try pasteHooks(&d);
