@@ -763,6 +763,41 @@ pub const specs = [_]Spec{
         .see_also = &.{ "x", "--actions", "--secret", "--sync-bin", "env" },
     },
     .{
+        .topic = "packs",
+        .args = "install <file> | list | remove <name>",
+        .summary = "tool packs: `x <alias> :<pack> <verb>` reaches a tool with the alias filled in",
+        .safety = .safe,
+        .detail =
+        \\A pack is a versioned TOML file naming one executable (`exe`) and an
+        \\allowlist of verbs, each an argv template under [verbs]. `{alias}` in a
+        \\template is replaced by the alias it runs from; words written after the
+        \\verb are appended untouched. The tool runs with no shell, in the alias
+        \\dir, under the alias's run environment; `exe` is looked up on nix's own
+        \\PATH, never in a project's .nix/scripts.
+        \\
+        \\A pack does nothing until `nix --pack install <file>` shows it, asks,
+        \\and copies it to ~/.nix/packs/<name>.toml. Install needs a console.
+        \\The installed copy IS the allowlist: `nix --agent <pack>` prints the
+        \\tool's live spec beside it, and a verb the tool gained stays
+        \\unreachable until a newer pack is installed. A pack and an action
+        \\with the same name are an error, never a silent winner. Removing
+        \\(`nix --pack remove <name>`) needs no console.
+        ,
+        .agent_use =
+        \\Check `nix --pack list` for installed packs and read a pack's
+        \\`nix --agent <pack>` before using a verb. Prefer `x <alias> :<pack>
+        \\<verb>` over calling the tool directly: the alias is filled in for
+        \\you. Installing is the user's: never run `nix --pack install`, tell
+        \\them the command instead.
+        ,
+        .examples = &.{
+            "`x gaze :kow status` - runs `kowalski status --project-key gaze`",
+            "`x gaze :kow note \"half done\"` - keyless verb, words appended",
+            "`nix --agent kow` - kowalski's live spec and the allowed verbs",
+        },
+        .see_also = &.{ "actions", "x" },
+    },
+    .{
         .topic = "jobs",
         .summary = "private script actions with optional use budgets",
         .safety = .safe,

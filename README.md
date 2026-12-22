@@ -695,6 +695,28 @@ They fire only on success (a failed `p`/`y` already has your eyes on it) with `{
 
 For full scripts rather than one-liners, drop an executable in the alias's `.nix/scripts/` (or, kept out of the repo, `~/.nix/scripts/<alias>/` for that alias or `~/.nix/scripts/` for every alias) and run it by bare name — `x acme build` runs `<acme>/.nix/scripts/build.cmd`. The scripts dir is put on `PATH` in any alias context, so a project `build` shadows a global one, scripts can call each other, and **inside an `o acme` shell the project's own `build`/`clean`/… just work as commands**, with no global versions and scoped to that shell (exit it and they're gone). Project-local first, then `~/.nix/scripts/<alias>/`, then `~/.nix/scripts/`; on Windows the extension (`.cmd`/`.bat`/`.exe`/`.ps1`) is resolved for you.
 
+## Tool packs
+
+A pack lets another tool answer as an action, with the alias filled in: `x gaze :kow status` runs `kowalski status --project-key gaze`. A pack is a small versioned TOML file that names one executable and an allowlist of verbs, each an argv template:
+
+```toml
+[pack]
+format = 1
+name = "kow"
+exe = "kowalski"
+spec = ["--agent", "--json"]   # how the tool prints its own spec
+
+[verbs]
+status = ["status", "--project-key", "{alias}"]
+note = ["note"]                # no {alias}: the verb takes no key
+```
+
+`{alias}` is the only placeholder. Words written after the verb are appended as they are (`x gaze :kow note "half done"`). The tool runs with no shell, in the alias dir, under the alias's run environment; `exe` is found on nix's own PATH, never in a project's `.nix/scripts`.
+
+A pack does nothing until you install it. `nix --pack install <file>` shows every verb and the argv it runs, asks, and copies the file to `~/.nix/packs/<name>.toml`; like `--trust` it needs a console. `nix --pack list` shows what is installed and `nix --pack remove <name>` uninstalls. The installed file is the allowlist: `nix --agent <pack>` prints the tool's live spec beside it, but a verb the tool gains later stays unreachable until you install a pack that names it. A pack and an action with the same name are an error, never a silent winner.
+
+nix ships a pack for kowalski at `src/packs/kow.toml`.
+
 ## Per-project environment (`.nix/env.toml`)
 
 A project usually needs more than a command: it needs a connection string, a region, an API base URL. Those belong to the *directory*, not to whichever shell you happened to open (direnv's job on Unix):
@@ -833,6 +855,8 @@ Other tools can point at the same file wherever they take custom instructions.
 `nix --init` (covered under Install) is idempotent — re-run it any time. `nix --sync` regenerates the agent guide and the command wrappers (plus the shell snippet on Unix-likes) after you move the binary or edit `config.toml`. `nix --version` prints the build version and OS/arch. `nix --help` lists everything.
 
 `nix --secret set|rm|list [NAME]` manages credential values stored securely in the Windows Credential Manager for actions and env to reference as `${secret:NAME}`.
+
+`nix --pack install <file> | list | remove <name>` manages tool packs (see Tool packs).
 
 `nix --agent [topic]` prints the full specification and safety tier for an agent (or `<cmd> --agent`; bare `nix --agent` indexes all topics).
 

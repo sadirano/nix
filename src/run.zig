@@ -15,6 +15,7 @@ const notify = @import("notify.zig");
 const secret = @import("secret.zig");
 const segments = @import("segments.zig");
 const provenance = @import("provenance.zig");
+const packs = @import("packs.zig");
 const env_zig = @import("env.zig");
 const interrupt = @import("interrupt.zig");
 const compose = @import("compose.zig");
@@ -357,6 +358,29 @@ fn runCall(app: *App, call: ActionCall, alias: []const u8, dir: []const u8, outs
     const chained = call.links.len > 1;
     for (call.links, 0..) |link, i| {
         const name = link.name;
+        if (packs.lookup(app, name) catch |e| {
+            if (e == error.BadPack) return 1;
+            return e;
+        }) |pack| {
+            // A pack and an action answering to one name is refused, never
+            // settled by precedence: either winner would run something the
+            // caller did not mean.
+            if ((compose.lookupRaw(app, alias, dir, name) catch null) != null) {
+                try app.err.print("nix: \":{s}\" is both an installed pack and an action of \"{s}\"; rename the action or `nix --pack remove {s}`\n", .{ name, alias, pack.name });
+                return 1;
+            }
+            if (chained) {
+                try app.out.flush();
+                try app.err.print("==> {s} :{s}\n", .{ alias, name });
+                try app.err.flush();
+            }
+            const code = try packs.run(app, pack, alias, dir, link.args);
+            if (code != 0) {
+                if (i + 1 < call.links.len) try app.err.print("nix: :{s} failed (exit {d}) - stopping\n", .{ name, code });
+                return code;
+            }
+            continue;
+        }
         const resolved = resolveAction(app, alias, dir, name) catch |e| {
             if (e == error.BadJob) return 1;
             return e;

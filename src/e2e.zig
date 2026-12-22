@@ -636,6 +636,82 @@ fn sw3Fixture(init: std.process.Init, args: []const []const u8) !bool {
     return false;
 }
 
+/// packFixture stands in for kowalski when the harness runs under that name:
+/// it prints each argument it received as `[arg]` on its own line, so a check
+/// can compare argv exactly, and answers `--agent` with a spec that lists one
+/// verb more than the bundled pack allows.
+fn packFixture(init: std.process.Init, args: []const []const u8) !bool {
+    if (args.len == 0) return false;
+    const name = std.fs.path.basename(args[0]);
+    if (!util.eqlFoldAscii(name, "kowalski.exe") and !std.mem.eql(u8, name, "kowalski")) return false;
+    const io = init.io;
+    var buf: [4096]u8 = undefined;
+    var w = Io.File.stdout().writer(io, &buf);
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--agent")) {
+        try w.interface.writeAll("{\"verbs\":[\"status\",\"zap\"]}\n");
+    } else for (args[1..]) |a| try w.interface.print("[{s}]\n", .{a});
+    try w.interface.flush();
+    return true;
+}
+
+/// packRegressions drives the bundled kow pack against packFixture: nothing
+/// until installed, install only with a console and a yes, `{alias}` filled,
+/// argv delivered exactly with no shell, keyless verbs keyless, the installed
+/// allowlist holding against a larger live spec, and a pack/action collision
+/// refused.
+fn packRegressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
+    const project = join(c, &.{ c.work, "pk-project" });
+    try util.mkdirAll(c.io, project);
+    _ = try c.run(&.{ "pk", project });
+    const pack_file = join(c, &.{ c.work, "kow.toml" });
+    try writeFile(c, pack_file, @embedFile("packs/kow.toml"));
+    const installed = join(c, &.{ home, "packs", "kow.toml" });
+
+    var r = try c.run(&.{ "pk", "--run", ":kow", "status" });
+    c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "has no action \":kow\"") != null and r.out.len == 0, "an uninstalled pack does nothing", r);
+
+    try c.env.put("NIX_E2E_TTY", "0");
+    r = try c.runAnswering(&.{ "--pack", "install", pack_file }, "y\n");
+    try c.env.put("NIX_E2E_TTY", "1");
+    c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "needs a console") != null and !proc.fileExists(c.io, installed), "--pack install refuses without a console", r);
+    r = try c.runAnswering(&.{ "--pack", "install", pack_file }, "n\n");
+    c.check(r.code != 0 and !proc.fileExists(c.io, installed), "a no at --pack install installs nothing", r);
+    r = try c.runAnswering(&.{ "--pack", "install", pack_file }, "y\n");
+    c.check(r.code == 0 and proc.fileExists(c.io, installed) and std.mem.indexOf(u8, r.out, ":kow status  ->  kowalski status --project-key {alias}") != null, "--pack install shows the verbs and installs on a yes", r);
+    r = try c.run(&.{ "--pack", "list" });
+    c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "kow  kowalski  verbs: status, day") != null, "--pack list names the installed pack", r);
+
+    if (c.windowsOnly("pack argv reaches a fake kowalski")) {
+        const tools = join(c, &.{ c.work, "pk-tools" });
+        try writeFile(c, join(c, &.{ tools, "kowalski.exe" }), try Io.Dir.cwd().readFileAlloc(c.io, harness, c.arena, .unlimited));
+        const saved_path = try c.arena.dupe(u8, c.env.get("PATH") orelse "");
+        try c.env.put("PATH", try std.fmt.allocPrint(c.arena, "{s};{s}", .{ tools, saved_path }));
+        defer c.env.put("PATH", saved_path) catch {};
+
+        r = try c.run(&.{ "pk", "--run", ":kow", "status" });
+        c.check(r.code == 0 and std.mem.eql(u8, r.out, "[status]\n[--project-key]\n[pk]\n"), "a project verb gets {alias} filled from the alias", r);
+        r = try c.run(&.{ "pk", "--run", ":kow", "note", "half done", "say \"hi\" & echo x", "%PATH%" });
+        c.check(r.code == 0 and std.mem.eql(u8, r.out, "[note]\n[half done]\n[say \"hi\" & echo x]\n[%PATH%]\n"), "argv reaches the tool exactly: no shell, spaces and quotes intact, keyless", r);
+        r = try c.run(&.{ "pk", "--run", ":kow", "stop" });
+        c.check(r.code == 0 and std.mem.eql(u8, r.out, "[stop]\n"), "a keyless verb gets no key", r);
+        r = try c.run(&.{ "--agent", "kow" });
+        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "\"zap\"") != null and std.mem.indexOf(u8, r.out, "Allowed verbs: status,") != null, "nix --agent <pack> prints the live spec beside the allowlist", r);
+        r = try c.run(&.{ "pk", "--run", ":kow", "zap" });
+        c.check(r.code != 0 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "has no verb \"zap\"") != null, "a verb the live spec gained stays off the allowlist", r);
+
+        const central = join(c, &.{ home, "actions", "pk.toml" });
+        try writeFile(c, central, "[actions]\nkow = \"echo action-ran\"\n");
+        r = try c.run(&.{ "pk", "--run", ":kow", "status" });
+        try Io.Dir.cwd().deleteFile(c.io, central);
+        c.check(r.code != 0 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "both an installed pack and an action") != null, "a pack/action name collision is an error", r);
+    }
+
+    r = try c.run(&.{ "--pack", "remove", "kow" });
+    const after = try c.run(&.{ "pk", "--run", ":kow", "status" });
+    c.check(r.code == 0 and !proc.fileExists(c.io, installed) and after.code != 0 and after.out.len == 0, "--pack remove uninstalls the pack", after);
+    _ = try c.run(&.{ "pk", "--remove" });
+}
+
 fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
     const cfg_path = join(c, &.{ home, "config.toml" });
     const saved_cfg = readFileOr(c, cfg_path, "");
@@ -717,6 +793,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
     if (try sw3Fixture(init, args)) return;
+    if (try packFixture(init, args)) return;
     if (args.len < 2) {
         std.debug.print("usage: e2e <path-to-nix-exe>\n", .{});
         std.process.exit(2);
@@ -4367,6 +4444,7 @@ pub fn main(init: std.process.Init) !void {
 
     const harness = try std.fs.path.resolve(arena, &.{ cwd_buf[0..cwd_len], args[0] });
     try sw3Regressions(&c, home, harness);
+    try packRegressions(&c, home, harness);
     try p1Regressions(&c, root);
     std.debug.print("\ne2e: {d} checks, {d} failure(s), {d} skipped, {d} Windows-only\n", .{ c.checks, c.fails, c.skips, c.platform_skips });
     if (c.fails > 0) {
