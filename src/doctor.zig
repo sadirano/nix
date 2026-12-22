@@ -374,7 +374,10 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
     }
 
     var d = Doc{ .app = app };
-    const cfg = try app_zig.loadConfig(app);
+    // An unusable config.toml is a fail row under Config & data; the other
+    // sections check against the built-in defaults so the report still renders.
+    const cfg_or = app_zig.loadConfig(app);
+    const cfg = cfg_or catch config.Config{};
 
     try d.section("Build");
     try d.row(.info, "binary", exePath(app));
@@ -527,13 +530,17 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         try d.row(.ok, "home", app.home);
 
         const cfg_path = try std.fs.path.join(app.arena, &.{ app.home, "config.toml" });
-        if (proc.pathExists(app.io, cfg_path)) {
-            try d.row(.ok, "config.toml", cfg_path);
-            // Overrides counted by RESOLVED slot, not by raw entry: an entry
-            // whose key names no slot changes nothing and is not an override.
-            try d.cont(try std.fmt.allocPrint(app.arena, "grep_all={}, shortcut overrides={d}, search_roots={d}", .{ cfg.grep_all, config.shortcutSlotOverrides(cfg), cfg.picker_search_roots.len }));
-        } else {
-            try d.row(.note, "config.toml", "none - using built-in defaults");
+        if (cfg_or) |_| {
+            if (proc.pathExists(app.io, cfg_path)) {
+                try d.row(.ok, "config.toml", cfg_path);
+                // Overrides counted by RESOLVED slot, not by raw entry: an entry
+                // whose key names no slot changes nothing and is not an override.
+                try d.cont(try std.fmt.allocPrint(app.arena, "grep_all={}, shortcut overrides={d}, search_roots={d}", .{ cfg.grep_all, config.shortcutSlotOverrides(cfg), cfg.picker_search_roots.len }));
+            } else {
+                try d.row(.note, "config.toml", "none - using built-in defaults");
+            }
+        } else |e| {
+            try d.row(.fail, "config.toml", try std.fmt.allocPrint(app.arena, "check could not run: {s}: {s}", .{ cfg_path, @errorName(e) }));
         }
         {
             const unknown = try config.unknownShortcutSlots(app.arena, cfg);
@@ -756,8 +763,10 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
         var alias_actions: AliasActions = .{ .d = &d };
         var any = false;
         const scopes = jobs.scopes(app) catch |e| try checkFailed([]const u8, &d, "jobs", e);
+        var scope_lists: std.ArrayList([]const jobs.Job) = .empty;
         for (scopes) |scope| {
             const list = try scans.get(scope);
+            try scope_lists.append(app.arena, list);
             for (list, 0..) |job, i| {
                 var duplicate = false;
                 for (list[0..i]) |earlier| if (store.eqlFoldAscii(earlier.name, job.name)) {
@@ -803,7 +812,7 @@ pub fn cmdDoctor(app: *App, rest: [][]const u8) !u8 {
                 }
             }
         }
-        const waiting = (jobs.candidates(app) catch |e| try checkFailed(jobs.Candidate, &d, "jobs", e)).len;
+        const waiting = (jobs.candidatesIn(app, scope_lists.items) catch |e| try checkFailed(jobs.Candidate, &d, "jobs", e)).len;
         if (waiting > 0) try d.row(.info, "jobs", try std.fmt.allocPrint(app.arena, "{d} script actions waiting for nix --clean", .{waiting}));
         if (!any and waiting == 0 and d.fails == fails_before) try d.row(.ok, "jobs", "no script action problems");
     }

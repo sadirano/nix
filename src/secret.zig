@@ -89,16 +89,33 @@ pub fn setSecret(arena: std.mem.Allocator, name: []const u8, value: []const u8) 
     if (writeFn(&cred, 0) == 0) return error.CredWriteFailed;
 }
 
-/// getSecret reads a credential's value, or null if it doesn't exist (or any
-/// other read failure — callers treat "couldn't resolve" uniformly as unset).
+/// getSecret reads a credential's value, or null if it doesn't exist or can't
+/// be read: callers that resolve a value treat "couldn't resolve" as unset.
 pub fn getSecret(arena: std.mem.Allocator, name: []const u8) !?[]const u8 {
+    return readSecret(arena, name, false);
+}
+
+/// getSecretStrict is getSecret where only a credential that is not stored is
+/// null; any other read failure is error.CredReadFailed, for checks that must
+/// not report a failed lookup as an unset secret.
+pub fn getSecretStrict(arena: std.mem.Allocator, name: []const u8) !?[]const u8 {
+    return readSecret(arena, name, true);
+}
+
+extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+const ERROR_NOT_FOUND: u32 = 1168;
+
+fn readSecret(arena: std.mem.Allocator, name: []const u8, strict: bool) !?[]const u8 {
     if (!is_windows) return null;
     const advapi = try loadAdvapi32();
     const readFn = try proc(CredReadWFn, advapi, "CredReadW");
     const freeFn = try proc(CredFreeFn, advapi, "CredFree");
     const target = try targetNameW(arena, name);
     var cred: ?*CREDENTIALW = null;
-    if (readFn(target.ptr, CRED_TYPE_GENERIC, 0, &cred) == 0) return null;
+    if (readFn(target.ptr, CRED_TYPE_GENERIC, 0, &cred) == 0) {
+        if (strict and GetLastError() != ERROR_NOT_FOUND) return error.CredReadFailed;
+        return null;
+    }
     const c = cred.?;
     defer freeFn(c);
     const len = c.CredentialBlobSize;

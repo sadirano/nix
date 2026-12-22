@@ -410,11 +410,18 @@ pub fn candidateReason(arena: std.mem.Allocator, header: Header, count: u64, mti
 }
 
 pub fn candidates(app: *App) ![]Candidate {
+    var scanned: std.ArrayList([]const Job) = .empty;
+    for (try scopes(app)) |scope| try scanned.append(app.arena, try scan(app, scope));
+    return candidatesIn(app, scanned.items);
+}
+
+/// candidatesIn is candidates over scope scans the caller already holds.
+pub fn candidatesIn(app: *App, scanned: []const []const Job) ![]Candidate {
     var result: std.ArrayList(Candidate) = .empty;
     const log = try loadLog(app);
     const now = Io.Clock.real.now(app.io).nanoseconds;
-    for (try scopes(app)) |scope| {
-        for (try scan(app, scope)) |job| {
+    for (scanned) |list| {
+        for (list) |job| {
             const stat = try directStat(app, job.path, .file) orelse continue;
             const header = readHeader(app, job) catch continue;
             const st = state(log, job.scope, job.file, null);

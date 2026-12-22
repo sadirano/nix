@@ -147,6 +147,17 @@ fn hasLine(hay: []const u8, want: []const u8) bool {
     return false;
 }
 
+/// failRowNaming finds a `[fail] <label>` row whose text contains `fragment`.
+fn failRowNaming(hay: []const u8, label: []const u8, fragment: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, hay, '\n');
+    while (lines.next()) |l| {
+        const t = trim(l);
+        if (std.mem.startsWith(u8, t, "[fail] ") and std.mem.startsWith(u8, trim(t["[fail] ".len..]), label) and
+            std.mem.indexOf(u8, t, fragment) != null) return true;
+    }
+    return false;
+}
+
 fn searchExpected(c: *Ctx, path: []const u8) ![]const u8 {
     if (!proc.is_windows or c.env.get("MSYSTEM") != null) return path;
     return std.mem.replaceOwned(u8, c.arena, path, "/", "\\");
@@ -369,8 +380,19 @@ fn doctorUnreadableInputRegressions(c: *Ctx, root: []const u8) !void {
         try util.mkdirAll(c.io, join(c, &.{ home, "env", "unreadable.toml" }));
         try util.mkdirAll(c.io, join(c, &.{ home, "actions", "unreadable.toml" }));
         const r = try c.run(&.{"--doctor"});
-        c.check(r.code == 1 and std.mem.indexOf(u8, r.out, "[fail] unreadable") != null and
-            std.mem.indexOf(u8, r.out, "unreadable.toml") != null and std.mem.indexOf(u8, r.out, "[ ok ] actions") == null, "--doctor reports unreadable env and action layers as fail rows", r);
+        c.check(r.code == 1 and failRowNaming(r.out, "unreadable", join(c, &.{ "env", "unreadable.toml" })), "--doctor reports an unreadable env layer as a fail row", r);
+        c.check(r.code == 1 and failRowNaming(r.out, "unreadable", join(c, &.{ "actions", "unreadable.toml" })) and
+            std.mem.indexOf(u8, r.out, "[ ok ] actions") == null, "--doctor reports an unreadable actions layer as a fail row", r);
+    }
+
+    // config.toml that cannot be read: a fail row, and the report renders.
+    {
+        const home = join(c, &.{ root, "doctor-unreadable-config" });
+        try c.env.put("NIX_HOME", home);
+        try util.mkdirAll(c.io, join(c, &.{ home, "config.toml" }));
+        const r = try c.run(&.{"--doctor"});
+        c.check(r.code == 1 and failRowNaming(r.out, "config.toml", "config.toml") and
+            std.mem.indexOf(u8, r.out, "Paste hooks") != null, "--doctor reports an unreadable config.toml as a fail row and finishes", r);
     }
 
     // A script action whose header cannot be read.

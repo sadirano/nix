@@ -381,7 +381,7 @@ pub fn cmdEnv(app: *App, alias: []const u8, dir: []const u8, args: [][]const u8)
             try app_zig.padPrint(app.out, e.key, w + 2);
             try app_zig.padPrint(app.out, e.source.label(), 9);
             try app.out.writeAll(e.raw);
-            for (try unsetSecrets(app, e.raw)) |name| {
+            for (try unsetSecrets(app, e.raw, .best_effort)) |name| {
                 try app.out.print("   (secret \"{s}\" is unset - run: nix --secret set {s})", .{ name, name });
             }
             try app.out.writeByte('\n');
@@ -420,11 +420,16 @@ pub fn secretNames(arena: std.mem.Allocator, raw: []const u8) ![]const []const u
 }
 
 /// unsetSecrets is secretNames narrowed to the ones that do not resolve today -
-/// the "you wired this up but never stored the value" case.
-fn unsetSecrets(app: *App, raw: []const u8) ![]const []const u8 {
+/// the "you wired this up but never stored the value" case. A listing is
+/// best-effort and shows a failed lookup as unset; --doctor looks up strictly
+/// and gets the failure.
+fn unsetSecrets(app: *App, raw: []const u8, lookup: enum { best_effort, strict }) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (try secretNames(app.arena, raw)) |name| {
-        const v = try secret.getSecret(app.arena, name);
+        const v = switch (lookup) {
+            .best_effort => secret.getSecret(app.arena, name) catch null,
+            .strict => try secret.getSecretStrict(app.arena, name),
+        };
         if (v == null) try out.append(app.arena, name);
     }
     return out.items;
@@ -484,7 +489,7 @@ pub fn doctorFindings(app: *App, aliases: []const store.Alias) ![]const Finding 
         }
         var unset: std.ArrayList([]const u8) = .empty;
         for (l.merged.entries) |e| {
-            const names = unsetSecrets(app, e.raw) catch |err| {
+            const names = unsetSecrets(app, e.raw, .strict) catch |err| {
                 try failed(app, &out, a.name, "secret lookup for {s}: {s}", .{ e.key, @errorName(err) });
                 continue;
             };
