@@ -113,6 +113,10 @@ pub fn runInherit(io: Io, argv: []const []const u8, cwd: []const u8) !u8 {
 /// runInheritEnv is runInherit with an explicit environment (e.g. a PATH that
 /// includes the alias's `.nix/scripts` dir). A null env inherits the parent's.
 pub fn runInheritEnv(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map) !u8 {
+    const protected = interrupt.protectInheritedWait(true);
+    defer if (protected) {
+        _ = interrupt.protectInheritedWait(false);
+    };
     var child = try spawner.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
@@ -383,7 +387,9 @@ pub fn spawnElevated(arena: std.mem.Allocator, command: []const u8, cwd: []const
     const exec: ShellExecuteExWFn = @ptrCast(@alignCast(GetProcAddress(shell32, "ShellExecuteExW") orelse
         return error.ElevationUnsupported));
 
-    const params = try cmdParams(arena, .keep, command);
+    // Elevation needs the working-directory guard to run before any AutoRun
+    // command and to read exclamation marks in the directory literally.
+    const params = try std.fmt.allocPrint(arena, "/d /v:off {s}", .{try cmdParams(arena, .keep, command)});
     var info: SHELLEXECUTEINFOW = std.mem.zeroes(SHELLEXECUTEINFOW);
     info.cbSize = @sizeOf(SHELLEXECUTEINFOW);
     // NOASYNC: nix usually exits within milliseconds of this call, and without

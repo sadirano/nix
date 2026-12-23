@@ -67,6 +67,7 @@ pub fn lineOf(tail: []const u8) []const u8 {
     if (tail.len == 0 or tail[0] != ':') return "";
     const after = tail[1..];
     const c2 = std.mem.indexOfScalar(u8, after, ':') orelse after.len;
+    for (after[0..c2]) |c| if (!std.ascii.isDigit(c)) return "";
     return after[0..c2];
 }
 
@@ -248,6 +249,15 @@ pub fn exploreTarget(app: *App, target: []const u8) !u8 {
         return 1;
     };
     return 0;
+}
+
+test "grep locators must be numeric to become editor line arguments" {
+    const archive = splitGrepRow("archive.tar: inner.txt:5:match");
+    try std.testing.expectEqualStrings("archive.tar", archive.file);
+    try std.testing.expectEqualStrings("", archive.line);
+    try std.testing.expectEqualStrings("", lineOf("::match"));
+    try std.testing.expectEqualStrings("", lineOf(":5a:match"));
+    try std.testing.expectEqualStrings("42", lineOf(":42:match"));
 }
 
 test "stripCmdCarets: unescapes ^X, keeps ^^ as a literal caret" {

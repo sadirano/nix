@@ -96,14 +96,12 @@ fn buildSearchArgv(app: *App, bin: []const u8, relaxed: bool, extras: [][]const 
     return argv;
 }
 
-/// requireFzf reports whether fzf must be on PATH but is not. Unattended
-/// (--no-prompt, or no console) the rows go to stdout, so fzf is not needed.
-fn requireFzf(app: *App) !bool {
-    if (app_zig.hasConsole(app) and !glean_pick.enabled(app) and proc.findInPath(app.arena, app.io, app.env(), "fzf") == null) {
-        try app.err.writeAll("nix: fzf not found on PATH\n");
-        return false;
-    }
-    return true;
+/// An empty path means the search prints rows or uses the native picker.
+fn fzfTool(app: *App) !?[]const u8 {
+    if (!app_zig.hasConsole(app) or glean_pick.enabled(app)) return "";
+    if (try app_zig.pathTool(app, "fzf")) |path| return path;
+    try app.err.writeAll("nix: fzf not found on PATH\n");
+    return null;
 }
 
 fn mergedArgv(app: *App, dir: []const u8, base: []const []const u8, folders: []const []const u8) ![][]const u8 {
@@ -134,24 +132,24 @@ fn rgaConfigPath(app: *App) !?[]const u8 {
     return try std.fs.path.join(app.arena, &.{ root, "ripgrep-all", "config.jsonc" });
 }
 
-fn ensureRgaConfig(app: *App, dir: []const u8) !bool {
+fn ensureRgaConfig(app: *App, dir: []const u8, bin: []const u8) !bool {
     if (try rgaConfigPath(app)) |path| {
         if (proc.fileExists(app.io, path)) return true;
     }
     // rga generates its config on first use. Two simultaneous first runs race
     // on Windows, so initialize it once before starting the search listers.
-    const ready = try proc.runCaptured(app.arena, app.io, &.{ "rga", "--rga-list-adapters" }, dir, null);
+    const ready = try proc.runCaptured(app.arena, app.io, &.{ bin, "--rga-list-adapters" }, dir, null);
     return ready.code == 0;
 }
 
 /// grepRg is the classic `g`: ripgrep → fzf over file:line:text, bat preview,
 /// selections opened in the editor at the matched line.
 fn grepRg(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u8 {
-    if (proc.findInPath(app.arena, app.io, app.env(), "rg") == null) {
+    const bin = (try app_zig.pathTool(app, "rg")) orelse {
         try app.err.writeAll("nix: ripgrep ('rg') not found on PATH\n");
         return 1;
-    }
-    if (!try requireFzf(app)) return 1;
+    };
+    const fzf_bin = (try fzfTool(app)) orelse return 1;
     var query: []const u8 = if (gargs.len > 0) gargs[0] else "";
     const extras = if (gargs.len > 1) gargs[1..] else gargs[0..0];
     var relaxed = false;
@@ -164,7 +162,7 @@ fn grepRg(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u
 
     // Colour exists for fzf's --ansi; printed rows stay clean so `file:line:text`
     // survives being parsed.
-    var rg = try buildSearchArgv(app, "rg", relaxed, extras);
+    var rg = try buildSearchArgv(app, bin, relaxed, extras);
     const folders = try search_merge.extraFolders(app, alias, dir);
     if (folders.len > 0) try rg.append(app.arena, "--line-buffered");
     if (query.len > 0) try rg.appendSlice(app.arena, &.{ "-e", query });
@@ -178,7 +176,7 @@ fn grepRg(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u
     const preview = try glean_pick.fzfGrepPreview(app);
     const preview_window = try glean_pick.fzfPreviewWindow(app.arena, spec);
     const fzf = [_][]const u8{
-        "fzf",          "--ansi",
+        fzf_bin,        "--ansi",
         "--multi",      "--delimiter",
         ":",            "--preview",
         preview,        "--preview-window",
@@ -203,11 +201,11 @@ fn grepRg(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u
 /// sends default-app files (PDF/docx/…) to the OS handler and only text hits to
 /// the editor at their line.
 fn grepRga(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u8 {
-    if (proc.findInPath(app.arena, app.io, app.env(), "rga") == null) {
+    const bin = (try app_zig.pathTool(app, "rga")) orelse {
         try app.err.writeAll("nix: ripgrep-all ('rga') not found on PATH\n");
         return 1;
-    }
-    if (!try requireFzf(app)) return 1;
+    };
+    const fzf_bin = (try fzfTool(app)) orelse return 1;
     var query: []const u8 = if (gargs.len > 0) gargs[0] else "";
     const extras = if (gargs.len > 1) gargs[1..] else gargs[0..0];
     if (query.len == 0) {
@@ -221,9 +219,9 @@ fn grepRga(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !
     }
 
     // Colour exists for fzf's --ansi; printed rows stay clean for parsing.
-    var rga = try buildSearchArgv(app, "rga", relaxed, extras);
+    var rga = try buildSearchArgv(app, bin, relaxed, extras);
     const folders = try search_merge.extraFolders(app, alias, dir);
-    if (folders.len > 0 and !try ensureRgaConfig(app, dir)) return 2;
+    if (folders.len > 0 and !try ensureRgaConfig(app, dir, bin)) return 2;
     if (folders.len > 0) try rga.append(app.arena, "--line-buffered");
     try rga.append(app.arena, "-e");
     try rga.append(app.arena, query);
@@ -241,7 +239,7 @@ fn grepRga(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !
     const preview = try std.fmt.allocPrint(app.arena, "\"{s}\" --rga-preview \"{{}}\"", .{exePath(app)});
     const spec: glean_pick.Spec = .{ .multi = true, .ansi = true, .preview = .rga, .preview_percent = 60, .preview_wrap = true };
     const fzf = [_][]const u8{
-        "fzf",                                            "--ansi",
+        fzf_bin,                                          "--ansi",
         "--multi",                                        "--preview",
         preview,                                          "--preview-window",
         try glean_pick.fzfPreviewWindow(app.arena, spec),
@@ -372,13 +370,13 @@ pub fn cmdRgaPreview(app: *App, raw: []const u8) !u8 {
     }
 
     // Tier 3: doc/archive -> rga --pretty, trimmed to the selected line's window.
-    if (proc.findInPath(app.arena, app.io, app.env(), "rga") == null) return 0;
+    const bin = (try app_zig.pathTool(app, "rga")) orelse return 0;
     const query = app.getEnv("NIX_RGA_QUERY") orelse "";
     if (query.len == 0) return 0;
 
     const ctx = std.fmt.comptimePrint("{d}", .{rga_preview_context});
     const out = proc.captureOutput(app.arena, app.io, &.{
-        "rga", "--pretty", "--context", ctx, "-e", query, file,
+        bin, "--pretty", "--context", ctx, "-e", query, file,
     }, ".") catch "";
 
     // Non-numeric locator (PDF page, etc.): no line window to apply — show all.

@@ -3219,6 +3219,15 @@ pub fn main(init: std.process.Init) !void {
     // pipeline they would hang the harness waiting for a keypress.
     {
         try writeFile(&c, join(&c, &.{ pa, "haystack.txt" }), "alpha\nneedle-here\nomega\n");
+        if (proc.is_windows) {
+            // Invalid images make a cwd lookup fail without running any code.
+            try writeFile(&c, join(&c, &.{ pa, "fd.exe" }), "not an executable");
+            try writeFile(&c, join(&c, &.{ pa, "rg.exe" }), "not an executable");
+        }
+        defer if (proc.is_windows) {
+            Io.Dir.cwd().deleteFile(io, join(&c, &.{ pa, "fd.exe" })) catch {};
+            Io.Dir.cwd().deleteFile(io, join(&c, &.{ pa, "rg.exe" })) catch {};
+        };
 
         if (c.has("fd")) {
             var r = try c.run(&.{ "pa", "--no-prompt", "--find", "haystack" });

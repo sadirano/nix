@@ -68,30 +68,22 @@ pub fn addAlias(app: *App, alias: []const u8, raw_path: []const u8) ![]const u8 
     // at a directory nobody agreed to create.
     if (!try ensureDir(app, abs, "")) return error.Cancelled;
 
-    const data = try store.readAliasesFile(app.arena, app.io, app.home);
-    var aliases = try store.loadAliases(app.arena, data);
     const lower = try lowerDup(app.arena, alias);
     const slashed = try store.toSlash(app.arena, abs);
-    var replaced = false;
-    for (aliases.items) |*a| {
-        if (std.mem.eql(u8, a.name, lower)) {
-            // Re-pointing an existing alias DESTROYS the only record of where it
-            // used to point. Registering the path it already has is a no-op and
-            // asks nothing; changing it asks first, because the cost of a wrong
-            // "yes" is a path you now have to remember from memory.
-            if (!store.eqlFoldAscii(a.path, slashed)) {
-                if (!try confirmRepoint(app, lower, a.path, abs)) {
-                    try app.err.print("nix: {s} left pointing at {s}\n", .{ lower, try store.fromSlash(app.arena, a.path) });
-                    return error.Cancelled;
-                }
-            }
-            a.path = slashed;
-            replaced = true;
-            break;
+    try store.mkdirAll(app.io, app.home);
+    if (try store.updateAlias(app.arena, app.io, app.home, lower, slashed, null)) |old| {
+        if (!try confirmRepoint(app, lower, old, abs)) {
+            try app.err.print("nix: {s} left pointing at {s}\n", .{ lower, try store.fromSlash(app.arena, old) });
+            return error.Cancelled;
         }
+        _ = store.updateAlias(app.arena, app.io, app.home, lower, slashed, old) catch |e| switch (e) {
+            error.AliasChanged => {
+                try app.err.print("nix: {s} changed while awaiting confirmation; rerun to review its current path\n", .{lower});
+                return error.Cancelled;
+            },
+            else => return e,
+        };
     }
-    if (!replaced) try aliases.append(app.arena, .{ .name = lower, .path = slashed });
-    try store.saveAliases(app.arena, app.io, app.home, aliases.items);
 
     try app.err.print("registered {s} -> {s}\n", .{ lower, abs });
     try app.out.print("{s}\n", .{abs});

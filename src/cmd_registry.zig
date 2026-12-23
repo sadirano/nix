@@ -67,6 +67,14 @@ pub fn cmdRemove(app: *App, alias: []const u8, args: [][]const u8) !u8 {
 }
 
 pub fn removeAliasEntry(app: *App, alias: []const u8) !u8 {
+    const lock = store.lockAliases(app.arena, app.io, app.home) catch |e| switch (e) {
+        error.FileNotFound => {
+            try app.err.print("nix: unknown alias \"{s}\"\n", .{alias});
+            return 1;
+        },
+        else => return e,
+    };
+    defer lock.close(app.io);
     const data = try store.readAliasesFile(app.arena, app.io, app.home);
     const aliases = try store.loadAliases(app.arena, data);
     const lower = try lowerDup(app.arena, alias);

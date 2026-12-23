@@ -197,12 +197,30 @@ pub fn readText(arena: std.mem.Allocator, io: Io, env: *std.process.Environ.Map)
     if (!openClipboardRetry(open, io)) return null;
     defer _ = close();
     const h = get(CF_UNICODETEXT) orelse return null;
+    const units = GlobalSize(h) / @sizeOf(u16);
+    if (units == 0) return null;
     const raw = GlobalLock(h) orelse return null;
     defer _ = GlobalUnlock(h);
-    const ptr: [*:0]const u16 = @ptrCast(@alignCast(raw));
-    const len = std.mem.indexOfSentinel(u16, 0, ptr);
+    const ptr: [*]const u16 = @ptrCast(@alignCast(raw));
+    return decodeText(arena, ptr[0..units]);
+}
+
+fn decodeText(arena: std.mem.Allocator, units: []const u16) ?[]const u8 {
+    const len = std.mem.indexOfScalar(u16, units, 0) orelse units.len;
     if (len == 0) return null;
-    return std.unicode.utf16LeToUtf8Alloc(arena, ptr[0..len]) catch null;
+    return std.unicode.utf16LeToUtf8Alloc(arena, units[0..len]) catch null;
+}
+
+test "clipboard text stops at the allocation boundary or the terminator" {
+    const a = std.testing.allocator;
+    const backing = [_]u16{ 'o', 'k', 'x', 0, 'y' };
+    const bounded = decodeText(a, backing[0..2]).?;
+    defer a.free(bounded);
+    try std.testing.expectEqualStrings("ok", bounded);
+    const terminated = decodeText(a, &backing).?;
+    defer a.free(terminated);
+    try std.testing.expectEqualStrings("okx", terminated);
+    try std.testing.expect(decodeText(a, backing[3..]) == null);
 }
 
 test "empty clipboard sink consumes writes without IO" {

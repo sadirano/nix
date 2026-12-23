@@ -52,7 +52,8 @@ pub fn findPick(app: *App, alias: []const u8, dir: []const u8, args: [][]const u
     // so no picker runs and fzf is not required at all —
     // check for it only on the interactive path.
     const native = glean_pick.enabled(app);
-    if (app_zig.hasConsole(app) and !native and proc.findInPath(app.arena, app.io, app.env(), "fzf") == null) {
+    const fzf_bin = if (app_zig.hasConsole(app) and !native) try app_zig.pathTool(app, "fzf") else "";
+    if (fzf_bin == null) {
         try app.err.writeAll("nix: fzf not found on PATH\n");
         return .failed;
     }
@@ -60,9 +61,9 @@ pub fn findPick(app: *App, alias: []const u8, dir: []const u8, args: [][]const u
     const extras = if (args.len > 1) args[1..] else args[0..0];
 
     var prod: std.ArrayList([]const u8) = .empty;
-    if (proc.findInPath(app.arena, app.io, app.env(), "fd") != null) {
+    if (try app_zig.pathTool(app, "fd")) |fd| {
         // Colour is for the picker's --ansi; printed rows must stay clean.
-        try prod.appendSlice(app.arena, &.{ "fd", "--type", "f", "--color", if (app_zig.hasConsole(app)) "always" else "never" });
+        try prod.appendSlice(app.arena, &.{ fd, "--type", "f", "--color", if (app_zig.hasConsole(app)) "always" else "never" });
         for (extras) |x| try prod.append(app.arena, x);
         if (query.len > 0) {
             try prod.append(app.arena, "--full-path");
@@ -82,12 +83,12 @@ pub fn findPick(app: *App, alias: []const u8, dir: []const u8, args: [][]const u
             }
             prod.items = try search_merge.wrap(app, .find, dir, folders, listers.items);
         }
-    } else if (proc.is_windows and picker.esTool(app).state == .ok) {
-        try prod.appendSlice(app.arena, &.{ "es", "-path", "./" });
+    } else if (if (proc.is_windows) esPath(app) else null) |es| {
+        try prod.appendSlice(app.arena, &.{ try app_zig.absPath(app, es), "-path", "./" });
         if (query.len > 0) try prod.append(app.arena, query);
         for (extras) |x| try prod.append(app.arena, x);
-    } else if (!proc.is_windows and proc.findInPath(app.arena, app.io, app.env(), "find") != null) {
-        try prod.appendSlice(app.arena, &.{ "find", ".", "-type", "f" });
+    } else if (if (!proc.is_windows) try app_zig.pathTool(app, "find") else null) |find| {
+        try prod.appendSlice(app.arena, &.{ find, ".", "-type", "f" });
         if (query.len > 0) {
             try prod.append(app.arena, "-name");
             try prod.append(app.arena, try std.fmt.allocPrint(app.arena, "*{s}*", .{query}));
@@ -109,7 +110,7 @@ pub fn findPick(app: *App, alias: []const u8, dir: []const u8, args: [][]const u
         "bat --style=numbers --color=always \"{}\" 2>/dev/null || ls -la \"{}\"";
     const spec: glean_pick.Spec = .{ .multi = true, .ansi = true, .preview = .path };
     const fzf = [_][]const u8{
-        "fzf",                                            "--ansi", "--multi",
+        fzf_bin.?,                                        "--ansi", "--multi",
         "--preview",                                      preview,  "--preview-window",
         try glean_pick.fzfPreviewWindow(app.arena, spec),
     };
@@ -121,6 +122,11 @@ pub fn findPick(app: *App, alias: []const u8, dir: []const u8, args: [][]const u
         try proc.runPipeline(app.arena, app.io, prod.items, &fzf, dir, fzfEnv(app));
     if (res.code != 0) return .cancelled;
     return .{ .selected = res.output };
+}
+
+fn esPath(app: *App) ?[]const u8 {
+    const tool = picker.esTool(app);
+    return if (tool.state == .ok) tool.path else null;
 }
 
 /// openFindSelections routes each find selection: allowlisted files and dirs

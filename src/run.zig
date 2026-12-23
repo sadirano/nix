@@ -736,7 +736,13 @@ fn startWindowed(app: *App, command: []const u8, alias: []const u8, dir: []const
     try app.out.flush();
     if (stripSudo(command)) |bare| {
         const comspec = env.get("COMSPEC") orelse "cmd.exe";
-        const line = try elevatedCommand(app.arena, app.home, app.env_vars, app.ctx_vars, bare, alias, dir);
+        const line = elevatedCommand(app.arena, app.home, app.env_vars, app.ctx_vars, bare, alias, dir) catch |e| switch (e) {
+            error.InvalidElevatedDirectory => {
+                try app.err.writeAll("nix: the elevated working directory contains characters cmd cannot pass literally\n");
+                return 1;
+            },
+            else => return e,
+        };
         proc.spawnElevated(app.arena, line, dir, comspec) catch |e| {
             switch (e) {
                 error.ElevationDeclined => try app.err.writeAll("nix: elevation declined - nothing was run\n"),
@@ -784,7 +790,13 @@ fn elevatedCommand(
     alias: []const u8,
     dir: []const u8,
 ) ![]const u8 {
+    // ShellExecuteEx can start cmd in the system directory. Establish cwd
+    // explicitly (including UNC shares) and exit before any action on failure.
+    for (dir) |c| {
+        if (c == '"' or c == '%' or std.ascii.isControl(c)) return error.InvalidElevatedDirectory;
+    }
     var buf: std.ArrayList(u8) = .empty;
+    try buf.print(arena, "pushd \"{s}\" || exit /b 1 & ", .{dir});
     try setVar(arena, &buf, "PATH", try std.fmt.allocPrint(arena, "{s};%PATH%", .{try scriptPath(arena, home, alias, dir, ";")}));
     if (alias.len > 0) {
         try setVar(arena, &buf, "NIX_ALIAS", alias);
@@ -942,6 +954,32 @@ test "elevatedCommand: the alias context is carried in, PATH extended not replac
     const hostile = [_]segments.Var{.{ .key = "K", .value = "x\" & del /q *" }};
     const guarded = try elevatedCommand(a, "H", &.{}, &hostile, "install.ps1", "acme", "D");
     try std.testing.expect(std.mem.indexOf(u8, guarded, "del /q") == null);
+}
+
+test "elevated command establishes cwd and skips the whole action if it cannot" {
+    if (!proc.is_windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "project & space", .default_dir);
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const project = try tmp.dir.realPathFileAlloc(io, "project & space", a);
+    const missing = try std.fs.path.join(a, &.{ root, "missing" });
+    const command = "echo first>first.txt & echo second>second.txt";
+
+    const line = try elevatedCommand(a, root, &.{}, &.{}, command, "", project);
+    try std.testing.expectEqual(@as(u8, 0), try proc.runShellInherit(a, io, line, root, null));
+    try tmp.dir.access(io, "project & space/first.txt", .{});
+    try tmp.dir.access(io, "project & space/second.txt", .{});
+
+    const invalid = try elevatedCommand(a, root, &.{}, &.{}, command, "", missing);
+    try std.testing.expectEqual(@as(u8, 1), try proc.runShellInherit(a, io, invalid, root, null));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "first.txt", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "second.txt", .{}));
+    try std.testing.expectError(error.InvalidElevatedDirectory, elevatedCommand(a, root, &.{}, &.{}, command, "", "project%name"));
 }
 
 test "elevatedCommand: env.toml and context variables travel, secrets included" {

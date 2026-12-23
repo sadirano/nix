@@ -71,6 +71,13 @@ pub fn aliasesPath(arena: std.mem.Allocator, home: []const u8) ![]const u8 {
     return std.fs.path.join(arena, &.{ home, "aliases.toml" });
 }
 
+/// Keep a stable lock across replacements of aliases.toml. Close the file
+/// after the read-modify-write and before waiting for any user input.
+pub fn lockAliases(arena: std.mem.Allocator, io: Io, home: []const u8) !Io.File {
+    const path = try std.fs.path.join(arena, &.{ home, "aliases.lock" });
+    return Io.Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive });
+}
+
 /// readAliasesFile returns the raw bytes of aliases.toml, or "" if absent.
 pub fn readAliasesFile(arena: std.mem.Allocator, io: Io, home: []const u8) ![]const u8 {
     const p = try aliasesPath(arena, home);
@@ -168,6 +175,54 @@ pub fn saveAliases(arena: std.mem.Allocator, io: Io, home: []const u8, aliases: 
     }
 
     try util.writeFileAtomic(arena, io, try aliasesPath(arena, home), b.items);
+}
+
+/// Return the path that needs confirmation, or null after applying the update.
+/// Confirmation is valid only for the alias path the prompt displayed.
+pub fn updateAlias(arena: std.mem.Allocator, io: Io, home: []const u8, name: []const u8, path: []const u8, confirmed: ?[]const u8) !?[]const u8 {
+    const lock = try lockAliases(arena, io, home);
+    defer lock.close(io);
+    const data = try readAliasesFile(arena, io, home);
+    var aliases = try loadAliases(arena, data);
+    for (aliases.items) |*a| {
+        if (!std.mem.eql(u8, a.name, name)) continue;
+        if (!eqlFoldAscii(a.path, path)) {
+            const expected = confirmed orelse return a.path;
+            if (!std.mem.eql(u8, a.path, expected)) return error.AliasChanged;
+        }
+        a.path = path;
+        try saveAliases(arena, io, home, aliases.items);
+        return null;
+    }
+    if (confirmed != null) return error.AliasChanged;
+    try aliases.append(arena, .{ .name = name, .path = path });
+    try saveAliases(arena, io, home, aliases.items);
+    return null;
+}
+
+test "repoint confirmation preserves other edits and rejects a changed target" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+
+    _ = try updateAlias(a, io, home, "work", "old", null);
+    _ = try updateAlias(a, io, home, "remove-me", "other", null);
+    const asked = (try updateAlias(a, io, home, "work", "new", null)).?;
+    try std.testing.expectEqualStrings("old", asked);
+    // Interleave a store update after the registration has released the lock.
+    var other_edits = [_]Alias{ .{ .name = "work", .path = "old" }, .{ .name = "added", .path = "other" } };
+    try saveAliases(a, io, home, &other_edits);
+    try std.testing.expectEqual(null, try updateAlias(a, io, home, "work", "new", asked));
+    const aliases = try loadAliases(a, try readAliasesFile(a, io, home));
+    try std.testing.expectEqual(@as(usize, 2), aliases.items.len);
+    try std.testing.expectEqualStrings("added", aliases.items[0].name);
+    try std.testing.expectEqualStrings("work", aliases.items[1].name);
+    try std.testing.expectEqualStrings("new", aliases.items[1].path);
+    try std.testing.expectError(error.AliasChanged, updateAlias(a, io, home, "work", "third", asked));
 }
 
 /// listNames returns lowercase alias names, sorted. Lowercased like

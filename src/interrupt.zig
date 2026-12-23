@@ -41,6 +41,23 @@ var event: ?*anyopaque = null;
 var seen: bool = false;
 var armed: bool = false;
 
+fn onInheritedConsoleEvent(kind: u32) callconv(.winapi) i32 {
+    return @intFromBool(kind == CTRL_C_EVENT or kind == CTRL_BREAK_EVENT);
+}
+
+/// Keep the wrapper alive until its interactive child exits. The console
+/// still delivers the event to the child, which controls when it exits.
+pub fn protectInheritedWait(add: bool) bool {
+    if (!is_windows) return false;
+    return SetConsoleCtrlHandler(&onInheritedConsoleEvent, @intFromBool(add)) != FALSE;
+}
+
+test "inherited waits consume both interrupts and pass console shutdown through" {
+    try std.testing.expectEqual(TRUE, onInheritedConsoleEvent(CTRL_C_EVENT));
+    try std.testing.expectEqual(TRUE, onInheritedConsoleEvent(CTRL_BREAK_EVENT));
+    try std.testing.expectEqual(FALSE, onInheritedConsoleEvent(2)); // CTRL_CLOSE_EVENT
+}
+
 fn onConsoleEvent(kind: u32) callconv(.winapi) i32 {
     // Close, logoff and shutdown are not "the user changed their mind" - the
     // process is going away and the OS gives us no useful window. Let them

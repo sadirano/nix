@@ -353,6 +353,12 @@ pub fn absPath(app: *App, p: []const u8) ![]const u8 {
     return std.fs.path.resolve(app.arena, &.{ buf[0..n], p });
 }
 
+/// Resolve a PATH tool before launching it with a different working directory.
+pub fn pathTool(app: *App, name: []const u8) !?[]const u8 {
+    const path = proc.findInPath(app.arena, app.io, app.env(), name) orelse return null;
+    return try absPath(app, path);
+}
+
 /// resolveEditor: $EDITOR, $VISUAL, then the first of
 /// nvim/vim/code/nano/notepad on PATH. Returns the full resolved path so spawn
 /// can recognise a .bat/.cmd. Do NOT wrap it in `cmd.exe /c` - Zig already
