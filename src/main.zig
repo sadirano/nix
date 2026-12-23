@@ -27,6 +27,7 @@ const provenance = @import("provenance.zig");
 const resolve = @import("resolve.zig");
 const open_zig = @import("open.zig");
 const grep = @import("grep.zig");
+const sysvars = @import("sysvars.zig");
 const find = @import("find.zig");
 const run_zig = @import("run.zig");
 const nav = @import("nav.zig");
@@ -544,6 +545,9 @@ fn cmdEdit(app: *App, alias: []const u8, files: [][]const u8) !u8 {
             files[0] = job.path;
         };
     }
+    // `@today.md` names a file by date: system variables expand in the file
+    // arguments, after the `:job` form above has had its say.
+    if ((try sysvars.expandArgs(app, files)) == null) return 1;
     const ed = resolveEditor(app) orelse {
         try app.err.writeAll("nix: no $EDITOR set and none of nvim/vim/code/nano/notepad found on PATH\n");
         return 1;

@@ -2310,6 +2310,54 @@ pub fn main(init: std.process.Init) !void {
         _ = try c.run(&.{"--sync-bin"}); // drop the machine-wide export again
     }
 
+    // --- system variables in file names (@today) ------------------------------
+    {
+        // NIX_DATE pins the clock, so every check reads one known day.
+        try c.env.put("NIX_DATE", "2026-01-02");
+        var r = try c.run(&.{ "pa", "--find", "@today.md" });
+        c.check(r.code == 0 and std.mem.eql(u8, trim(r.out), "2026-01-02.md"), "f with @today prints the dated name unattended instead of searching", r);
+        r = try c.run(&.{ "pa", "--find", "notes/@yesterday-@tomorrow.txt" });
+        c.check(r.code == 0 and std.mem.eql(u8, trim(r.out), "notes/2026-01-01-2026-01-03.txt"), "@yesterday and @tomorrow render a day either side of the pinned date", r);
+
+        const cfg_path = join(&c, &.{ home, "config.toml" });
+        const cfg_before = readFileOr(&c, cfg_path, "");
+        try writeFile(&c, cfg_path, "[vars]\ntoday = \"{dd.MM.yyyy}\"\nmonth = \"{yyyy}-{MM}\"\n");
+        r = try c.run(&.{ "pa", "--find", "@today.md" });
+        c.check(r.code == 0 and std.mem.eql(u8, trim(r.out), "02.01.2026.md"), "[vars] overrides the built-in @today format", r);
+        r = try c.run(&.{ "pa", "--find", "@month/@yesterday.md" });
+        c.check(r.code == 0 and std.mem.eql(u8, trim(r.out), "2026-01/01.01.2026.md"), "[vars] defines a new name and @yesterday follows the overridden today format", r);
+        try c.env.put("NIX_VAR_TODAY", "{yyyyMMdd}");
+        r = try c.run(&.{ "pa", "--find", "@today.md" });
+        _ = c.env.orderedRemove("NIX_VAR_TODAY");
+        c.check(r.code == 0 and std.mem.eql(u8, trim(r.out), "20260102.md"), "NIX_VAR_TODAY outranks [vars] for one command", r);
+        try writeFile(&c, cfg_path, "[vars]\ntoday = \"{yyyy-MM\"\n");
+        r = try c.run(&.{ "pa", "--find", "@today.md" });
+        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "@today") != null, "a template with an unclosed brace refuses and names the variable", r);
+        if (cfg_before.len > 0) try writeFile(&c, cfg_path, cfg_before) else try Io.Dir.cwd().deleteFile(io, cfg_path);
+
+        // `e` hands the expanded name to the editor. A stand-in editor echoes
+        // the argv it was given and exits, so the check sees what it was told
+        // to open.
+        const old_editor = if (c.env.get("EDITOR")) |ed| try arena.dupe(u8, ed) else null;
+        const fake = join(&c, &.{ root, if (proc.is_windows) "vars-ed.cmd" else "vars-ed.sh" });
+        try writeFile(&c, fake, if (proc.is_windows) "@echo off\r\necho EDITARGS %*\r\n" else "#!/bin/sh\necho EDITARGS \"$@\"\n");
+        try c.env.put("EDITOR", fake);
+        r = try c.run(&.{ "pa", "--edit", "@today.md", "me@example.md", "@@today.md" });
+        if (old_editor) |ed| try c.env.put("EDITOR", ed) else {
+            _ = c.env.orderedRemove("EDITOR");
+        }
+        // Each word is checked on its own: how a batch file's arguments are
+        // quoted is the runtime's business, not this check's.
+        c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "EDITARGS") != null and
+            std.mem.indexOf(u8, r.out, "2026-01-02.md") != null and std.mem.indexOf(u8, r.out, "me@example.md") != null and
+            std.mem.indexOf(u8, r.out, "@today.md") != null and std.mem.indexOf(u8, r.out, "@@") == null, "e expands @today, keeps an undefined @name and reads @@ as a literal @", r);
+
+        try c.env.put("NIX_DATE", "2026-02-30");
+        r = try c.run(&.{ "pa", "--find", "@today.md" });
+        _ = c.env.orderedRemove("NIX_DATE");
+        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "NIX_DATE") != null, "an impossible NIX_DATE refuses", r);
+    }
+
     // --- multicall via argv0 (wrapper copies; Windows-shaped install) ----------
     if (proc.is_windows) {
         const real_exe = c.exe;

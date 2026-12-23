@@ -233,7 +233,7 @@ pub fn localTimestamp(arena: std.mem.Allocator, io: Io) ![]const u8 {
     });
 }
 
-const SystemTime = extern struct {
+pub const SystemTime = extern struct {
     wYear: u16,
     wMonth: u16,
     wDayOfWeek: u16,
@@ -243,7 +243,7 @@ const SystemTime = extern struct {
     wSecond: u16,
     wMilliseconds: u16,
 };
-extern "kernel32" fn GetLocalTime(lpSystemTime: *SystemTime) callconv(.winapi) void;
+pub extern "kernel32" fn GetLocalTime(lpSystemTime: *SystemTime) callconv(.winapi) void;
 
 fn writeTextWindows(arena: std.mem.Allocator, io: Io, text: []const u8) !void {
     const user32 = LoadLibraryA("user32.dll") orelse return error.NoUser32;
