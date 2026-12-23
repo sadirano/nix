@@ -74,6 +74,15 @@ pub fn waitForEscape(child: *anyopaque, escape: *anyopaque) !bool {
     };
 }
 
+/// statusByte maps a Windows exit status onto nix's byte-wide exit codes: a
+/// console interrupt reads as the interrupt code, and a status that truncates
+/// to zero never reads as success.
+pub fn statusByte(raw: u32) u8 {
+    if (raw == 0xC000013A) return code; // STATUS_CONTROL_C_EXIT
+    const low: u8 = @truncate(raw);
+    return if (low == 0 and raw != 0) 1 else low;
+}
+
 pub fn fired() bool {
     return last_press.load(.monotonic) != 0;
 }

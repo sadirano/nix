@@ -313,7 +313,11 @@ fn leadingLineNo(line: []const u8) ?usize {
         }
         if (std.ascii.isDigit(c)) {
             var n: usize = 0;
-            while (i < line.len and std.ascii.isDigit(line[i])) : (i += 1) n = n * 10 + (line[i] - '0');
+            while (i < line.len and std.ascii.isDigit(line[i])) : (i += 1) {
+                // A digit run too long for a line number is text, not a gutter.
+                n = std.math.mul(usize, n, 10) catch return null;
+                n = std.math.add(usize, n, line[i] - '0') catch return null;
+            }
             return n;
         }
         return null; // first non-ANSI, non-digit byte → no gutter number
@@ -400,4 +404,9 @@ pub fn cmdRgaPreview(app: *App, raw: []const u8) !u8 {
     }
     try app.out.flush();
     return 0;
+}
+
+test "leadingLineNo refuses a digit run too long for a line number" {
+    try std.testing.expectEqual(@as(?usize, 42), leadingLineNo("\x1b[32m42\x1b[0m:x"));
+    try std.testing.expectEqual(@as(?usize, null), leadingLineNo("123456789012345678901234567890 text"));
 }

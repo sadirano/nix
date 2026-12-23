@@ -236,7 +236,7 @@ fn installExeWrappers(
 /// and later syncs sweep the leftovers once they unlock. Only when even the
 /// move-aside fails does the temp get removed and the error propagate to the
 /// caller's stale check.
-fn writeExeAtomic(arena: std.mem.Allocator, io: Io, dst: []const u8, data: []const u8) !void {
+pub fn writeExeAtomic(arena: std.mem.Allocator, io: Io, dst: []const u8, data: []const u8) !void {
     const tmp = try util.uniqueTmpName(arena, io, dst);
     // Executable: a wrapper is a copy of the exe, and off Windows the mode bit
     // is what makes it one.

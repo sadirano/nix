@@ -29,6 +29,7 @@ const run = @import("run.zig");
 const provenance = @import("provenance.zig");
 const exports = @import("exports.zig");
 const toml = @import("toml.zig");
+const snippet = @import("snippet.zig");
 
 const App = app_zig.App;
 const readFileMaybe = app_zig.readFileMaybe;
@@ -525,6 +526,8 @@ pub fn syncBin(app: *App, implicit: bool) !u8 {
     // changed - only the shared binary underneath it.
     var refreshed: usize = 0;
     var locked: std.ArrayList([]const u8) = .empty;
+    // Explicit-sync failures: a declared export that could not be installed.
+    var unsynced: usize = 0;
     var pending: std.ArrayList([]const u8) = .empty;
     var blocked: std.ArrayList([]const u8) = .empty;
     var manifest: std.ArrayList(Installed) = .empty;
@@ -545,6 +548,7 @@ pub fn syncBin(app: *App, implicit: bool) !u8 {
             // flagging it; report only when the user asked (explicit sync-bin).
             if (prior) |m| try manifest.append(app.arena, m);
             if (!implicit) {
+                unsynced += 1;
                 if (ex.kind == .action)
                     try app.err.print("nix: {s}: {s} is missing - run `nix --init` first\n", .{ ex.file, ex.source })
                 else
@@ -555,6 +559,7 @@ pub fn syncBin(app: *App, implicit: bool) !u8 {
         const content = installContent(app, ex) orelse {
             if (prior) |m| try manifest.append(app.arena, m);
             try app.err.print("nix: {s}: cannot read {s}\n", .{ ex.file, ex.source });
+            unsynced += 1;
             continue;
         };
         const want_hash = try consentFingerprint(app.arena, ex, content);
@@ -710,6 +715,9 @@ pub fn syncBin(app: *App, implicit: bool) !u8 {
         for (locked.items) |n| try app.err.print(" {s}", .{n});
         try app.err.writeAll("\n  close the processes using them and rerun `nix --sync-bin`\n");
     }
+    // An explicit sync that left a declared export missing, unreadable or
+    // unreplaced has not done what was asked; implicit --sync only reports.
+    if (!implicit and (unsynced > 0 or locked.items.len > 0)) return 1;
     return if (plan.problems.len > 0) 1 else 0;
 }
 
@@ -758,18 +766,11 @@ fn writeManifest(app: *App, list: []const Installed) !void {
     try util.writeFileAtomic(app.arena, app.io, try manifestPath(app.arena, app.home), b.items);
 }
 
-/// writeReplaceAtomic is the exe-safe atomic write: temp + rename, temp cleaned
-/// on a rename refused by a running (locked) destination. Mirrors snippet.zig's
-/// wrapper install. Written executable: everything installed here is meant to
-/// be run, and off Windows a copy of nix under a `[bin]` name with 0o666
-/// answers every invocation with AccessDenied.
+/// writeReplaceAtomic is snippet.zig's wrapper install: temp + rename, with a
+/// running (locked) destination moved aside to `.stale` so the new copy still
+/// lands. Written executable: everything installed here is meant to be run.
 fn writeReplaceAtomic(app: *App, dst: []const u8, data: []const u8) !void {
-    const tmp = try util.uniqueTmpName(app.arena, app.io, dst);
-    try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = tmp, .data = data, .flags = .{ .permissions = .executable_file } });
-    Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), dst, app.io) catch |e| {
-        Io.Dir.cwd().deleteFile(app.io, tmp) catch {};
-        return e;
-    };
+    return snippet.writeExeAtomic(app.arena, app.io, dst, data);
 }
 
 // ---- doctor -----------------------------------------------------------------

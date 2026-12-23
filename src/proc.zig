@@ -141,8 +141,14 @@ fn runAttached(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const s
         try waitForeground(io, child.id.?, child.thread_handle, escape.?)
     else
         false;
+    // std truncates the Windows status to a byte, so read the full one first.
+    var raw: u32 = 1;
+    const status = is_windows and WaitForSingleObject(child.id.?, 0xFFFFFFFF) == 0 and GetExitCodeProcess(child.id.?, &raw) != 0;
     const term = try child.wait(io);
-    return if (forced) interrupt.code else exitCode(term);
+    if (forced) return interrupt.code;
+    // A child that exits 0 on Ctrl+C must still stop a chain.
+    if (escape != null and interrupt.fired()) return interrupt.code;
+    return if (status) interrupt.statusByte(raw) else exitCode(term);
 }
 
 /// runDetached starts argv in cwd without waiting (fire-and-forget). Used for
@@ -356,10 +362,7 @@ pub fn runShellInherit(
     if (interrupt.fired()) return interrupt.code;
     var code: u32 = 1;
     if (GetExitCodeProcess(pi.hProcess, &code) == 0) return error.SpawnFailed;
-    // Exit codes are a byte here as everywhere else in nix; a status that
-    // truncates to zero must not be reported as success.
-    const low: u8 = @truncate(code);
-    return if (low == 0 and code != 0) 1 else low;
+    return interrupt.statusByte(code);
 }
 
 /// psShell picks the PowerShell a `.ps1` should be invoked through: `pwsh`

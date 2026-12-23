@@ -10,6 +10,7 @@ const elevate = @import("elevate.zig");
 const store = @import("store.zig");
 const lowerDup = @import("util.zig").lowerDup;
 const actions = @import("actions.zig");
+const args_zig = @import("args.zig");
 const resolve = @import("resolve.zig");
 const config = @import("config.zig");
 const notify = @import("notify.zig");
@@ -212,7 +213,7 @@ pub fn cmdExport(app: *App, name: []const u8, alias: []const u8, action: []const
     // An exported script action is still that script action, with the same
     // approval and run log as when invoked through its alias.
     if (r.job != null) return runCall(app, .{ .links = &.{.{ .name = action, .args = args }} }, alias, dir, false);
-    const cmd = try applyArgs(app.arena, r.command, args);
+    const cmd = try applyArgs(app.arena, r.command, args, r.shell);
     if (!try provenance.gateAction(app, ctx_alias, dir, action, r.command, cmd, r.from_project, stripSudo(cmd) != null, .may_prompt)) return 1;
     return runAction(app, cmd, ctx_alias, dir, action, false, r.shell);
 }
@@ -278,7 +279,7 @@ pub fn cmdHere(app: *App, argv: [][]const u8) !u8 {
         if (try compose.shorterForm(app, actions.default_owner, "", name, r.written)) |hint| {
             try app.err.print("nix: shorter: {s}\n", .{hint});
         }
-        const cmd = try applyArgs(app.arena, r.command, link.args);
+        const cmd = try applyArgs(app.arena, r.command, link.args, r.shell);
         // from_project = false: _default.toml lives under ~/.nix, the user's own
         // and ungated. A `sudo` command still routes through the gate.
         if (!try provenance.gateAction(app, ctx_alias, dir, name, r.command, cmd, false, stripSudo(cmd) != null, .may_prompt)) return 1;
@@ -392,7 +393,7 @@ fn runCall(app: *App, call: ActionCall, alias: []const u8, dir: []const u8, outs
         if (try compose.shorterForm(app, alias, dir, name, r.written)) |hint| {
             try app.err.print("nix: shorter: {s}\n", .{hint});
         }
-        const cmd = try applyArgs(app.arena, r.command, link.args);
+        const cmd = try applyArgs(app.arena, r.command, link.args, r.shell);
         // Gated per link, not once for the chain: each link is its own command,
         // and an elevated one asks again even if an earlier link just did.
         if (!try provenance.gateAction(app, alias, dir, name, r.command, cmd, r.from_project, stripSudo(cmd) != null, .may_prompt)) return 1;
@@ -412,41 +413,7 @@ fn runCall(app: *App, call: ActionCall, alias: []const u8, dir: []const u8, outs
     return 0;
 }
 
-/// applyArgs splices a call's arguments into a command string: into every
-/// `{args}` placeholder if there is one, else onto the end. Arguments arrive
-/// already split by the user's shell, so one containing a space is re-quoted
-/// to stay a single word for the shell this string is handed to.
-pub fn applyArgs(arena: std.mem.Allocator, command: []const u8, args: []const []const u8) ![]const u8 {
-    const joined = try joinArgs(arena, args);
-    if (std.mem.indexOf(u8, command, "{args}") != null)
-        return std.mem.replaceOwned(u8, arena, command, "{args}", joined);
-    if (joined.len == 0) return command;
-    return std.fmt.allocPrint(arena, "{s} {s}", .{ command, joined });
-}
-
-fn joinArgs(arena: std.mem.Allocator, args: []const []const u8) ![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    for (args, 0..) |a, i| {
-        if (i > 0) try buf.append(arena, ' ');
-        // Whitespace, and the characters cmd reads as structure before the
-        // child ever sees them: an unquoted `&` would end the command and run
-        // the rest as a command of its own.
-        //
-        // Quoting only. Nothing is escaped INSIDE the quotes, because this
-        // string is handed to `cmd /c` (proc.runShellInherit) and cmd does not
-        // read `\"` as an escaped quote the way a CRT does - writing one there
-        // sends a literal backslash to the child.
-        //
-        // An argument that already carries its own quotes is passed through:
-        // the user quoted it deliberately, and re-wrapping would nest them.
-        const needs = (a.len == 0 or std.mem.indexOfAny(u8, a, " \t&|<>()^") != null) and
-            std.mem.indexOfScalar(u8, a, '"') == null;
-        if (needs) try buf.append(arena, '"');
-        try buf.appendSlice(arena, a);
-        if (needs) try buf.append(arena, '"');
-    }
-    return buf.items;
-}
+pub const applyArgs = args_zig.applyArgs;
 
 /// stripSudo returns a command with its `sudo` marker removed, or null when it
 /// carries none. The marker must be the FIRST token - it elevates the command,
@@ -1033,50 +1000,6 @@ test "elevatedCommand: env.toml and context variables travel, secrets included" 
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"ACME_TOKEN=hunter2\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"CLIENT=northwind\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"VAULT_TOKEN=s.abc123\"") != null);
-}
-
-test "applyArgs: appended by default, substituted where the command asks" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-
-    const none: []const []const u8 = &.{};
-    try std.testing.expectEqualStrings("zig build test", try applyArgs(a, "zig build test", none));
-    try std.testing.expectEqualStrings(
-        "zig build test --summary all",
-        try applyArgs(a, "zig build test", &.{ "--summary", "all" }),
-    );
-    // A placeholder takes the args instead, wherever it sits - and every
-    // occurrence gets them, so a command can use them twice.
-    try std.testing.expectEqualStrings(
-        "npm run dev -- --port 8080 --open",
-        try applyArgs(a, "npm run dev -- --port {args} --open", &.{"8080"}),
-    );
-    try std.testing.expectEqualStrings("echo x x", try applyArgs(a, "echo {args} {args}", &.{"x"}));
-    // No args and a placeholder: it resolves to nothing, not to the literal text.
-    try std.testing.expectEqualStrings("zig build test ", try applyArgs(a, "zig build test {args}", none));
-    // A word that was one word in the user's shell stays one word in ours.
-    try std.testing.expectEqualStrings(
-        "git commit -m \"two words\"",
-        try applyArgs(a, "git commit", &.{ "-m", "two words" }),
-    );
-    // An argument that carries its own quotes is passed through untouched.
-    try std.testing.expectEqualStrings(
-        "echo \"already quoted\"",
-        try applyArgs(a, "echo", &.{"\"already quoted\""}),
-    );
-    // Unquoted, cmd would read these as structure: `a&b` would reach the child
-    // as `a`, and `b` would run as a command of its own.
-    try std.testing.expectEqualStrings("echo \"a&b\"", try applyArgs(a, "echo", &.{"a&b"}));
-    try std.testing.expectEqualStrings("echo \"a|b\"", try applyArgs(a, "echo", &.{"a|b"}));
-    try std.testing.expectEqualStrings("echo \"a>b\"", try applyArgs(a, "echo", &.{"a>b"}));
-    try std.testing.expectEqualStrings("echo \"(x)\"", try applyArgs(a, "echo", &.{"(x)"}));
-    // Ordinary arguments are still handed over bare - quoting everything would
-    // change what a cmd builtin prints.
-    try std.testing.expectEqualStrings("echo plain", try applyArgs(a, "echo", &.{"plain"}));
-    // No backslash escaping: cmd does not read `\"` as a quote, so an argument
-    // carrying one is left exactly as the user typed it.
-    try std.testing.expectEqualStrings("echo a\"b", try applyArgs(a, "echo", &.{"a\"b"}));
 }
 
 test "runAction message shapes (via notify.expandTemplate pairs)" {

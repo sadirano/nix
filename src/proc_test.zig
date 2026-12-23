@@ -198,3 +198,33 @@ test "an interactive run ignores the double-press escape that stops a foreground
     try std.testing.expectEqual(interrupt.code, code);
     try std.testing.expect(interrupt.didEscape());
 }
+
+test "a single interrupt stops a foreground run whose child exits 0" {
+    if (!proc.is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const argv = &[_][]const u8{ "cmd", "/d", "/c", "ping", "-n", "2", "127.0.0.1", ">nul" };
+    const press = struct {
+        fn once() void {
+            std.Io.sleep(std.testing.io, .{ .nanoseconds = 300 * std.time.ns_per_ms }, .awake) catch {};
+            _ = interrupt.testConsoleEvent(0);
+        }
+    };
+    const presser = try std.Thread.spawn(.{}, press.once, .{});
+    const code = try proc.runInheritEnv(io, argv, ".", null);
+    presser.join();
+    try std.testing.expectEqual(interrupt.code, code);
+}
+
+test "the full Windows status survives a foreground run" {
+    if (!proc.is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    try std.testing.expectEqual(@as(u8, 1), try proc.runInheritEnv(io, &.{ "cmd", "/d", "/c", "exit 256" }, ".", null));
+    try std.testing.expectEqual(interrupt.code, try proc.runInheritEnv(io, &.{ "cmd", "/d", "/c", "exit -1073741510" }, ".", null));
+}
+
+test "statusByte maps the Ctrl+C status and never truncates to success" {
+    try std.testing.expectEqual(interrupt.code, interrupt.statusByte(0xC000013A));
+    try std.testing.expectEqual(@as(u8, 1), interrupt.statusByte(0x100));
+    try std.testing.expectEqual(@as(u8, 3), interrupt.statusByte(3));
+    try std.testing.expectEqual(@as(u8, 0), interrupt.statusByte(0));
+}

@@ -22,10 +22,17 @@ const exePath = app_zig.exePath;
 /// prompt gets EOF instead of hanging the caller. Returns 0 when anything
 /// printed, 1 when nothing matched — a search that found nothing is a failed
 /// query, not a failed command, but callers script on the code either way.
+/// A producer that failed keeps its own code: rg and fd use 1 for no match or
+/// an error, and above 1 only for an error, so a nonzero exit after rows, or
+/// any exit above 1, is passed on rather than read as success or no match.
 pub fn printProducerRows(app: *App, dir: []const u8, argv: []const []const u8) !u8 {
-    var any = false;
     const res = try proc.runCaptured(app.arena, app.io, argv, dir, null);
-    var lines = std.mem.splitScalar(u8, res.output, '\n');
+    return printRows(app, argv[0], res.output, res.code);
+}
+
+fn printRows(app: *App, tool: []const u8, output: []const u8, code: u8) !u8 {
+    var any = false;
+    var lines = std.mem.splitScalar(u8, output, '\n');
     while (lines.next()) |line0| {
         const line = std.mem.trimEnd(u8, line0, "\r");
         if (line.len == 0) continue;
@@ -35,11 +42,26 @@ pub fn printProducerRows(app: *App, dir: []const u8, argv: []const []const u8) !
         any = true;
     }
     try app.out.flush();
+    if (code > 1 or (any and code != 0)) {
+        try app.err.print("nix: {s} failed (exit {d})\n", .{ std.fs.path.basename(tool), code });
+        return code;
+    }
     if (!any) {
         try app.err.writeAll("nix: no matches\n");
         return 1;
     }
     return 0;
+}
+
+test "printRows passes a producer's failure code on" {
+    var output: [512]u8 = undefined;
+    var writer: Io.Writer = .fixed(&output);
+    var app: App = .{ .arena = std.testing.allocator, .io = std.testing.io, .out = &writer, .err = &writer, .environ = .empty, .home = ".", .argv0 = "nix", .json = false, .no_prompt = true };
+    try std.testing.expectEqual(@as(u8, 0), try printRows(&app, "rg", "a.zig:1:x\n", 0));
+    try std.testing.expectEqual(@as(u8, 1), try printRows(&app, "rg", "", 1));
+    try std.testing.expectEqual(@as(u8, 2), try printRows(&app, "rg", "", 2));
+    try std.testing.expectEqual(@as(u8, 2), try printRows(&app, "C:/bin/rg.exe", "a.zig:1:x\n", 2));
+    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "nix: rg.exe failed (exit 2)") != null);
 }
 
 /// A grep picker row, as `g` emits it and fzf hands it back:

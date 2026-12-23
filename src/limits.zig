@@ -19,7 +19,7 @@ pub const allowances = [_]Allowance{
     .{ .file = "e2e.zig", .max = null }, // grows with every feature, by design
     .{ .file = "agentdocs.zig", .max = null }, // one entry per command
     .{ .file = "main.zig", .max = 1400 },
-    .{ .file = "run.zig", .max = 1100 },
+    .{ .file = "run.zig", .max = 1013 },
     .{ .file = "bin_exports.zig", .max = 1000 }, // sync + drift want splitting
     .{ .file = "context.zig", .max = 810 },
 };

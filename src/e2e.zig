@@ -2526,6 +2526,21 @@ pub fn main(init: std.process.Init) !void {
             proc.pathExists(io, inst_cmd) and proc.pathExists(io, inst_exe) and proc.pathExists(io, inst_ps), "an unreachable alias dir keeps its exports installed", r);
         try Io.Dir.cwd().rename(pa_hidden, Io.Dir.cwd(), pa, io);
 
+        // An explicit sync that cannot install a declared export fails.
+        try writeFile(&c, pa_actions, try std.fmt.allocPrint(arena, "{s}gone = \"tools/gone.cmd\"\n", .{bin_decls}));
+        r = try c.run(&.{"--sync-bin"});
+        c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "source missing") != null and proc.pathExists(io, inst_cmd), "--sync-bin fails when a declared source is missing", r);
+        if (comptime proc.is_windows) {
+            try writeFile(&c, pa_actions, bin_decls);
+            try writeFile(&c, src_exe, "MZfake-v3");
+            const held = try openExclusive(&c, inst_exe);
+            r = try c.run(&.{"--sync-bin"});
+            std.os.windows.CloseHandle(held);
+            c.check(r.code != 0 and std.mem.indexOf(u8, r.err, "in use") != null, "--sync-bin fails when an export cannot be replaced", r);
+            r = try c.run(&.{"--sync-bin"});
+            c.check(r.code == 0 and std.mem.eql(u8, readFileOr(&c, inst_exe, ""), "MZfake-v3"), "--sync-bin replaces a released export", r);
+        }
+
         // Dropping the [bin] table prunes everything it declared.
         try writeFile(&c, pa_actions, restore);
         r = try c.run(&.{"--sync-bin"});

@@ -60,7 +60,7 @@ pub fn classify(line: []const u8) Item {
         const array = line.len > 1 and line[1] == '[';
         const start: usize = if (array) 2 else 1;
         const end = std.mem.indexOfScalarPos(u8, line, start, ']') orelse return .{ .other = line };
-        return .{ .header = .{ .name = line[start..end], .array = array } };
+        return .{ .header = .{ .name = std.mem.trim(u8, line[start..end], " \t"), .array = array } };
     }
     const eq = std.mem.indexOfScalar(u8, line, '=') orelse return .{ .other = line };
     return .{ .pair = .{
@@ -371,6 +371,8 @@ test "classify: the four line shapes, and what a stray bracket reads as" {
     // Up to the FIRST `]`.
     try std.testing.expectEqualStrings("a", classify("[a]b]").header.name);
     try std.testing.expectEqualStrings("", classify("[]").header.name);
+    try std.testing.expectEqualStrings("trust", classify("[ trust ]").header.name);
+    try std.testing.expectEqualStrings("a", classify("[[\ta ]]").header.name);
     try std.testing.expect(classify("[open") == .other);
     // The first `=` splits; a template's second one stays in the value.
     const p = classify("on_finish = 'hoot --tag={alias}'").pair;

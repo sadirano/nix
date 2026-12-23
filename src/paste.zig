@@ -62,6 +62,35 @@ fn uniquePath(app: *App, path: []const u8) ![]const u8 {
     }
 }
 
+/// claimPath creates path, or the first free "<stem>-<n><ext>" variant, and
+/// returns the one it created. The create is exclusive, so two pastes racing
+/// for the same name each get their own file; the content then replaces the
+/// empty placeholder.
+fn claimPath(app: *App, path: []const u8, dir: bool) ![]const u8 {
+    try store.mkdirAll(app.io, std.fs.path.dirname(path).?);
+    const ext = if (dir) "" else std.fs.path.extension(path);
+    const stem = path[0 .. path.len - ext.len];
+    var cand = path;
+    var i: usize = 1;
+    while (true) : (i += 1) {
+        if (dir) {
+            if (Io.Dir.cwd().createDir(app.io, cand, .default_dir)) return cand else |e| switch (e) {
+                error.PathAlreadyExists => {},
+                else => return e,
+            }
+        } else {
+            if (Io.Dir.cwd().createFile(app.io, cand, .{ .exclusive = true })) |f| {
+                f.close(app.io);
+                return cand;
+            } else |e| switch (e) {
+                error.PathAlreadyExists => {},
+                else => return e,
+            }
+        }
+        cand = try std.fmt.allocPrint(app.arena, "{s}-{d}{s}", .{ stem, i, ext });
+    }
+}
+
 fn copyFile(app: *App, src: []const u8, dest: []const u8) !void {
     // Streamed by std (atomic at dest) — never buffers the whole file, so
     // pasting a copied video/ISO doesn't balloon memory with the file's size.
@@ -178,8 +207,7 @@ pub fn pasteClipboardInto(app: *App, alias: []const u8, target: []const u8, name
 /// prints the path, and copies it back to the clipboard.
 fn pasteContent(app: *App, alias: []const u8, target: []const u8, name: []const u8, data: []const u8, default_ext: []const u8) !u8 {
     const fname = try pasteFilename(app, name, default_ext);
-    const dest = try store.fromSlash(app.arena, try uniquePath(app, try std.fs.path.join(app.arena, &.{ target, fname })));
-    try store.mkdirAll(app.io, std.fs.path.dirname(dest).?);
+    const dest = try claimPath(app, try store.fromSlash(app.arena, try std.fs.path.join(app.arena, &.{ target, fname })), false);
     try Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = data });
     try app.out.print("{s}\n", .{dest});
     try app.out.flush();
@@ -214,10 +242,10 @@ fn pasteFiles(app: *App, alias: []const u8, target: []const u8, files: [][]const
         if (name.len > 0) {
             base = if (dir) name else try pasteFilename(app, name, std.fs.path.extension(src));
         }
-        const dest = try uniquePath(app, try std.fs.path.join(app.arena, &.{ target, base }));
+        const requested = try std.fs.path.join(app.arena, &.{ target, base });
         // Earlier files in the drop may change which collision suffix is free.
-        if (dir and !try safeDirectoryDestination(app, src, dest)) return 1;
-        try store.mkdirAll(app.io, std.fs.path.dirname(dest).?);
+        if (dir and !try safeDirectoryDestination(app, src, try uniquePath(app, requested))) return 1;
+        const dest = try claimPath(app, requested, dir);
         if (dir) {
             copyTree(app, src, dest) catch |e| {
                 try app.err.print("nix: copy {s}: {s}\n", .{ src, @errorName(e) });
@@ -284,6 +312,27 @@ test "pasteFiles refuses drive roots and continues the drop" {
     try std.testing.expectEqual(@as(u8, 1), try pasteFiles(&app, "target", target, &roots, ""));
     try std.testing.expectEqual(@as(u8, 1), try pasteFiles(&app, "target", target, &roots, "renamed"));
     try std.testing.expect(!proc.pathExists(io, try std.fs.path.join(a, &.{ target, "renamed" })));
+}
+
+test "claimPath gives each same-named paste its own file and directory" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var output: [256]u8 = undefined;
+    var writer: Io.Writer = .fixed(&output);
+    var app: App = .{ .arena = a, .io = io, .out = &writer, .err = &writer, .environ = .empty, .home = home, .argv0 = "nix", .json = false, .no_prompt = true };
+    const want = try std.fs.path.join(a, &.{ home, "new", "20261223-101010.md" });
+    const first = try claimPath(&app, want, false);
+    const second = try claimPath(&app, want, false);
+    try std.testing.expectEqualStrings(want, first);
+    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ home, "new", "20261223-101010-1.md" }), second);
+    const dir_want = try std.fs.path.join(a, &.{ home, "new", "tree.d" });
+    _ = try claimPath(&app, dir_want, true);
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}-1", .{dir_want}), try claimPath(&app, dir_want, true));
 }
 
 test "checkPasteName accepts relative names and ordinary stems" {

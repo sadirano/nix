@@ -693,7 +693,7 @@ pub fn addTrustAlways(arena: std.mem.Allocator, io: Io, home: []const u8, alias:
         error.FileNotFound => "",
         else => return e,
     };
-    const cfg = try loadConfig(arena, io, home);
+    const cfg = try parseConfig(arena, existing);
     var names: std.ArrayList([]const u8) = .empty;
     for (cfg.trust_always) |n| {
         if (store.eqlFoldAscii(n, alias)) return null;
@@ -768,4 +768,20 @@ test "renderTrustAlways: only the exact key, real brackets, and the file's own l
     // No final newline before, none after - whichever line is last.
     try std.testing.expectEqualStrings("[trust]\nalways = [\"a\", \"b\"]\n[grep]\nall = true", (try renderTrustAlways(a, "[trust]\nalways = [\"a\"]\n[grep]\nall = true", &.{ "a", "b" })).?);
     try std.testing.expectEqualStrings("[trust]\r\nalways = [\"a\", \"b\"]", (try renderTrustAlways(a, "[trust]\r\nalways = [\"a\"]", &.{ "a", "b" })).?);
+    // A spaced header is the same [trust] section to the reader and the writer.
+    try std.testing.expectEqualStrings("b", (try parseConfig(a, "[ trust ]\nalways = [\"b\"]\n")).trust_always[0]);
+}
+
+test "addTrustAlways keeps the names under a spaced [ trust ] header" {
+    const io = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.toml", .data = "[ trust ]\nalways = [\"a\"]\n" });
+    _ = (try addTrustAlways(a, io, home, "b")).?;
+    const after = try tmp.dir.readFileAlloc(io, "config.toml", a, .unlimited);
+    try std.testing.expectEqualStrings("[ trust ]\nalways = [\"a\", \"b\"]\n", after);
 }
