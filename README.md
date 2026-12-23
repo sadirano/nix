@@ -80,6 +80,7 @@ x acme zig build test                      # run a command at that path
 g acme TODO                                # ripgrep search under the dir → fzf → open the hit in your editor
 g acme invoice --all                       # search inside PDFs/office docs/archives too (ripgrep-all)
 f acme config                              # fuzzy-find files under the dir → fzf → open the selection
+e notes @today.md                          # open <notes>/2026-12-23.md in your editor (see Variables below)
 q                                          # close this shell (see below)
 o docs@acme                                # jump to a sub-alias segment (see Sub-aliases below)
 nix acme --env                             # what the project's .nix/env.toml sets, and where each value came from
@@ -113,6 +114,34 @@ engine = "native"   # default "fzf"
 Previews run bat. nix finds it on `PATH`, and when that is a scoop shim it runs the real `bat.exe` the shim points at, which saves a process on every cursor move. `[picker] bat = "<path to bat.exe>"` names it outright.
 
 The native engine is Windows-only for now (elsewhere fzf stays the engine) and prints rather than opens when nobody is at a console, as `--no-prompt` does. `nix --doctor` reports which engine is in use.
+
+## Variables in file names (`@today`)
+
+`e` and `f` expand system variables in the file name you give them, so a daily note is one command:
+
+```powershell
+e notes @today.md              # opens <notes>\2026-12-23.md
+f notes journal\@today.md      # opens <notes>\journal\2026-12-23.md
+e notes @yesterday.md          # the day before, in the same format
+```
+
+| Variable | Default |
+|---|---|
+| `@today` | `{yyyy-MM-dd}` |
+| `@yesterday`, `@tomorrow` | whatever `@today` resolves to, a day earlier or later |
+| `@now` | `{yyyy-MM-dd_HHmm}` |
+
+With `f`, a pattern holding a variable is a name, not a search: it opens exactly that file instead of a picker, and the editor creates it if it does not exist yet (folders in the name must already exist). Without a console (`--no-prompt`, an agent's shell) `f` prints the path instead of opening it. An `@name` nix does not define stays as typed, so `me@host.txt` is untouched; `@@` is a literal `@`. In PowerShell, quote the argument (`'@today.md'`): there a leading `@` is splatting.
+
+**Changing the format.** A variable is a template: literal text plus `{...}` date patterns in the letters .NET uses (`yyyy` `yy` year, `MM` `M` month, `MMM` `MMMM` month name, `dd` `d` day, `ddd` `dddd` weekday name, `HH` hour, `mm` minute, `ss` second, `'quoted'` text as is). Override a built-in or define your own under `[vars]` in `~/.nix/config.toml`:
+
+```toml
+[vars]
+today = "{dd.MM.yyyy}"        # @today.md -> 23.12.2026.md (and @yesterday follows)
+stamp = "{yyyy-MM-dd} {ddd}"  # @stamp.md -> 2026-12-23 Wed.md
+```
+
+For one command, `NIX_VAR_<NAME>` in the environment outranks the file (`NIX_VAR_TODAY={yyyyMMdd}`), the same order `@`-segment templates use. `NIX_DATE=2026-12-01` pins the date every variable renders, for scripts and tests. The date is your local one on Windows; elsewhere it is UTC.
 
 ## Closing the shell (`q`)
 

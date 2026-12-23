@@ -152,6 +152,13 @@ pub const specs = [_]Spec{
         \\`${cmd:e} <alias> :<name>` opens a script action's file when that
         \\name resolves to a script. A toml action with the same name wins,
         \\and its `:<name>` still reaches the editor unchanged.
+        \\
+        \\File arguments expand system variables: `@today` (default
+        \\{yyyy-MM-dd}), `@yesterday`, `@tomorrow` (today's format, a day off)
+        \\and `@now` ({yyyy-MM-dd_HHmm}). `[vars]` in config.toml overrides a
+        \\template or defines a new name; NIX_VAR_<NAME> outranks it for one
+        \\command; NIX_DATE=YYYY-MM-DD pins the date. An undefined `@name`
+        \\stays as typed and `@@` is a literal `@`.
         ,
         .agent_use =
         \\Don't run it - it spawns a GUI window and takes the user's focus, and
@@ -164,6 +171,7 @@ pub const specs = [_]Spec{
         .examples = &.{
             "`${cmd:e} acme` - open the project",
             "`${cmd:e} acme src/server.zig` - open one file",
+            "`${cmd:e} notes @today.md` - open today's note, e.g. 2026-12-23.md",
         },
         .see_also = &.{"o"},
     },
@@ -382,6 +390,10 @@ pub const specs = [_]Spec{
         \\else POSIX find), picks in fzf with a preview, and opens the picks -
         \\default-app types via the OS handler, everything else in the editor.
         \\With fd, a pattern matches names or relative paths and configured [search] folders are included even when hidden or ignored.
+        \\
+        \\A pattern holding a system variable (`@today.md`, see `e`) is a name,
+        \\not a search: it opens exactly that file, which the editor creates
+        \\if it does not exist, and no picker runs.
         ,
         .agent_use =
         \\The plain form blocks on fzf. The safe form prints the matching paths
@@ -389,7 +401,8 @@ pub const specs = [_]Spec{
         \\
         \\Paths print relative to the alias dir,
         \\matching what the picker would show - join them onto `nix <alias>` when
-        \\you need absolute paths.
+        \\you need absolute paths. A pattern with a variable prints the one
+        \\path it names, whether or not the file exists yet.
         ,
         .suggest = "When the user is hunting for a file: `${cmd:f} <alias> <pat>`.",
         .examples = &.{

@@ -11,6 +11,7 @@ pub const actions = @import("actions.zig");
 pub const jobs = @import("jobs.zig");
 pub const provenance = @import("provenance.zig");
 pub const config = @import("config.zig");
+pub const sysvars = @import("sysvars.zig");
 pub const clipboard = @import("clipboard.zig");
 pub const hook = @import("hook.zig");
 pub const editor = @import("editor.zig");

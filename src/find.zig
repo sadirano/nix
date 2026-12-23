@@ -10,6 +10,7 @@ const resolve = @import("resolve.zig");
 const open_zig = @import("open.zig");
 const search_merge = @import("search_merge.zig");
 const search_query = @import("search_query.zig");
+const sysvars = @import("sysvars.zig");
 
 const App = app_zig.App;
 const resolveAliasPath = resolve.resolveAliasPath;
@@ -25,7 +26,26 @@ const openSelectionsInEditor = open_zig.openSelectionsInEditor;
 
 pub fn cmdFind(app: *App, alias: []const u8, args: [][]const u8) !u8 {
     const target = (try resolveAliasPath(app, alias)) orelse return 1;
+    if (args.len > 0) {
+        const hit = (try sysvars.expandArgs(app, args[0..1])) orelse return 1;
+        if (hit) return openNamed(app, target, args[0]);
+    }
     return findIn(app, alias, target, args);
+}
+
+/// openNamed answers a pattern that held a system variable (`f notes
+/// @today.md`). The variable makes it a NAME, not a search: a dated file is
+/// usually one that does not exist yet, so a picker over existing files would
+/// offer nothing. It opens exactly that path, the editor creating it on save.
+/// With nobody at a console it prints the path, relative like the rows the
+/// safe form prints, and opens nothing.
+fn openNamed(app: *App, dir: []const u8, rel: []const u8) !u8 {
+    if (!app_zig.hasConsole(app)) {
+        try app.out.print("{s}\n", .{rel});
+        try app.out.flush();
+        return 0;
+    }
+    return openFindSelections(app, dir, rel);
 }
 
 /// findIn runs `f` in one alias dir. fd leads (portable); a Windows box without fd uses es if Everything answers; POSIX find is the last resort.

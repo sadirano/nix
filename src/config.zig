@@ -21,6 +21,22 @@ pub const ForeignPolicy = enum { warn, purge };
 
 pub const PickerEngine = enum { fzf, native };
 
+/// VarDef is one `[vars]` entry: a system variable's name (lowercased) and its
+/// template, literal text plus `{...}` date patterns (sysvars.zig renders it).
+pub const VarDef = struct { name: []const u8, template: []const u8 };
+
+/// isVarNameChar is the charset of an `@name` variable. A dot, dash or slash
+/// ends the name, so `@today.md` and `@today-notes` read as `@today` + text.
+pub fn isVarNameChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+pub fn validVarName(name: []const u8) bool {
+    if (name.len == 0) return false;
+    for (name) |c| if (!isVarNameChar(c)) return false;
+    return true;
+}
+
 pub const Config = struct {
     /// null means "key absent" → use defaults; an explicit empty slice means
     /// "no filtering".
@@ -120,6 +136,10 @@ pub const Config = struct {
     /// [hold] seconds: how long a held window waits before closing itself. Any
     /// key ends it early. 0 waits for a key with no timeout.
     hold_seconds: u32 = 5,
+    /// [vars]: system-variable templates, `today = "{dd.MM.yyyy}"`. A name
+    /// here overrides the built-in of the same name or defines a new one; the
+    /// environment's NIX_VAR_<NAME> outranks both.
+    vars: []const VarDef = &.{},
 };
 
 /// builtinShortcuts is the default slot→name map (identity).
@@ -255,8 +275,8 @@ fn configPath(arena: std.mem.Allocator, home: []const u8) ![]const u8 {
 }
 
 /// loadConfig reads config.toml: the [picker] arrays, [shortcuts] overrides,
-/// [grep] all, [notify] hooks, [confirm] trusted/create_dirs, [trust] always and
-/// [bin] foreign. Unknown sections are ignored. A missing file yields the
+/// [grep] all, [notify] hooks, [confirm] trusted/create_dirs, [trust] always,
+/// [vars] and [bin] foreign. Unknown sections are ignored. A missing file yields the
 /// zero Config. Values are read LOOSE (toml.unquoteLoose): they are command
 /// templates, names and switches, never strings that need decoding.
 pub fn loadConfig(arena: std.mem.Allocator, io: Io, home: []const u8) !Config {
@@ -361,6 +381,17 @@ fn parseConfig(arena: std.mem.Allocator, data: []const u8) !Config {
                 cfg.confirm_trusted = try toml.parseStringArray(arena, try lines.gatherArray(arena, val_start));
             }
             if (std.mem.eql(u8, key, "create_dirs")) cfg.confirm_create_dirs = parseBool(toml.unquoteLoose(val_start));
+            continue;
+        }
+        if (std.mem.eql(u8, section, "vars")) {
+            // An invalid name could never be typed as `@name`, so it is
+            // skipped rather than stored where nothing can reach it.
+            if (validVarName(key)) {
+                var vs: std.ArrayList(VarDef) = .empty;
+                try vs.appendSlice(arena, cfg.vars);
+                try vs.append(arena, .{ .name = try lower(arena, key), .template = try arena.dupe(u8, toml.unquoteLoose(val_start)) });
+                cfg.vars = vs.items;
+            }
             continue;
         }
         if (std.mem.eql(u8, section, "trust")) {
@@ -475,6 +506,23 @@ test "config values ignore a trailing comment outside quotes" {
     try std.testing.expectEqualStrings("say \\\"#1\\\" now", escaped.notify_on_finish);
     const multi = try parseConfig(arena.allocator(), "[search]\ninclude = [\".nix/shared\", # mine\n  \"docs/private\"\n]\n");
     try std.testing.expectEqual(@as(usize, 2), multi.search.include.len);
+}
+
+test "[vars] stores templates under lowercased names and skips names @ cannot reach" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cfg = try parseConfig(arena.allocator(),
+        \[vars]
+        \Today = "{dd.MM.yyyy}"
+        \week_note = "notes/{yyyy}/{MM}" # journal
+        \bad-name = "{yyyy}"
+        \
+    );
+    try std.testing.expectEqual(@as(usize, 2), cfg.vars.len);
+    try std.testing.expectEqualStrings("today", cfg.vars[0].name);
+    try std.testing.expectEqualStrings("{dd.MM.yyyy}", cfg.vars[0].template);
+    try std.testing.expectEqualStrings("week_note", cfg.vars[1].name);
+    try std.testing.expectEqualStrings("notes/{yyyy}/{MM}", cfg.vars[1].template);
 }
 
 test "notify template survives quotes, '=' and spaces in the value" {
