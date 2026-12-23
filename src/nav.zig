@@ -39,13 +39,13 @@ pub fn enterDir(app: *App, alias: []const u8, dir: []const u8) !u8 {
     // temp drive and cd's there, so under cmd enter a UNC dir via `cmd /k pushd`
     // (started from a normal cwd) instead of handing CreateProcess the UNC cwd.
     if (proc.is_windows and isUncPath(dir) and isCmdShell(shell)) {
-        const code = proc.runInheritEnv(app.io, &.{ shell, "/k", "pushd", dir }, ".", env) catch |e| {
+        const code = proc.runInteractive(app.io, &.{ shell, "/k", "pushd", dir }, ".", env) catch |e| {
             try app.err.print("nix: open a shell ({s}) in \"{s}\": {s}\n", .{ shell, dir, @errorName(e) });
             return 1;
         };
         return code;
     }
-    const code = proc.runInheritEnv(app.io, &.{shell}, dir, env) catch |e| {
+    const code = proc.runInteractive(app.io, &.{shell}, dir, env) catch |e| {
         try app.err.print("nix: open a shell ({s}) in \"{s}\": {s}\n", .{ shell, dir, @errorName(e) });
         return 1;
     };

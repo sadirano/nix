@@ -1,6 +1,7 @@
 //! Console interrupts reach the wrapper and the foreground child independently.
 //! The wrapper waits through the first press and stops the Windows job on a
-//! second press within the escape window.
+//! second press within the escape window. Interactive sessions own the console,
+//! so their wrapper only survives every press and never stops the child.
 
 const std = @import("std");
 const is_windows = @import("builtin").os.tag == .windows;
@@ -13,11 +14,15 @@ extern "kernel32" fn WaitForMultipleObjects(count: u32, handles: [*]const *anyop
 extern "kernel32" fn SetConsoleCtrlHandler(handler: ?*const fn (u32) callconv(.winapi) i32, add: i32) callconv(.winapi) i32;
 extern "kernel32" fn CreateEventW(attrs: ?*anyopaque, manual_reset: i32, initial: i32, name: ?[*:0]const u16) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn SetEvent(h: *anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn WaitForSingleObject(h: *anyopaque, ms: u32) callconv(.winapi) u32;
 extern "kernel32" fn ResetEvent(h: *anyopaque) callconv(.winapi) i32;
 
 var event: ?*anyopaque = null;
 var last_press: std.atomic.Value(u64) = .init(0);
 var escaped: bool = false;
+
+pub const Mode = enum { foreground, interactive };
+var mode: Mode = .foreground;
 
 pub fn recordEscape() void {
     escaped = true;
@@ -35,6 +40,7 @@ fn forcedPress(kind: u32, tick: u64) bool {
 
 fn onConsoleEvent(kind: u32) callconv(.winapi) i32 {
     if (kind > 1) return 0;
+    if (mode == .interactive) return 1;
     if (forcedPress(kind, GetTickCount64() + 1)) _ = SetEvent(event.?);
     return 1;
 }
@@ -42,8 +48,10 @@ fn onConsoleEvent(kind: u32) callconv(.winapi) i32 {
 pub const testConsoleEvent = if (@import("builtin").is_test) onConsoleEvent else {};
 
 /// The event is retained so an in-flight handler always has a valid handle.
-pub fn arm() !?*anyopaque {
+/// Interactive mode returns the event too, but the handler never signals it.
+pub fn arm(wanted: Mode) !?*anyopaque {
     if (!is_windows) return null;
+    mode = wanted;
     if (event == null) event = CreateEventW(null, 1, 0, null) orelse return error.InterruptSetupFailed;
     if (ResetEvent(event.?) == 0) return error.InterruptSetupFailed;
     last_press.store(0, .monotonic);
@@ -68,6 +76,17 @@ pub fn waitForEscape(child: *anyopaque, escape: *anyopaque) !bool {
 
 pub fn fired() bool {
     return last_press.load(.monotonic) != 0;
+}
+
+test "interactive mode consumes every interrupt without arming the escape" {
+    if (!is_windows) return error.SkipZigTest;
+    const escape = (try arm(.interactive)).?;
+    defer disarm();
+    try std.testing.expectEqual(@as(i32, 1), onConsoleEvent(0));
+    try std.testing.expectEqual(@as(i32, 1), onConsoleEvent(1));
+    try std.testing.expectEqual(@as(i32, 0), onConsoleEvent(2)); // console close
+    try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(escape, 0)); // WAIT_TIMEOUT
+    try std.testing.expect(!fired());
 }
 
 test "a second console interrupt forces escape only within the window" {

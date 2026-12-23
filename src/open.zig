@@ -193,7 +193,7 @@ pub fn openSelectionsInEditor(app: *App, target: []const u8, selection: []const 
     if (targets.items.len == 0) return 0;
     // VS Code (goto family) only applies the line jump to the FIRST file when
     // several are passed in one invocation — the rest land on line 1. So spawn
-    // once per file for that family: runInherit waits for each call to return,
+    // once per file for that family: runInteractive waits for each call to return,
     // so the first brings the editor up and the rest reuse it, each landing on
     // its own line. Other families (vim's buffer list, plus) open all at once.
     if (editor.classify(ed) == .goto) {
@@ -215,7 +215,7 @@ pub fn spawnEditor(app: *App, ed: []const u8, targets: []const editor.Target, cw
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(app.arena, ed);
     for (tail) |a| try argv.append(app.arena, a);
-    return proc.runInherit(app.io, argv.items, cwd) catch |e| {
+    return proc.runInteractive(app.io, argv.items, cwd, null) catch |e| {
         try app.err.print("nix: editor {s}: {s}\n", .{ ed, @errorName(e) });
         return 1;
     };

@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const proc = @import("proc.zig");
+const interrupt = @import("interrupt.zig");
 
 /// Collector drives pumpLines through forEachLine against a REAL child, the
 /// only way to exercise how a child's output actually ends, including its last
@@ -171,4 +172,29 @@ test "a producer that cannot start leaves no filter process behind" {
         true,
     ));
     try std.testing.expectEqual(before, try settledChildren("findstr.exe", before));
+}
+
+test "an interactive run ignores the double-press escape that stops a foreground run" {
+    if (!proc.is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const argv = &[_][]const u8{ "cmd", "/d", "/c", "ping", "-n", "3", "127.0.0.1", ">nul" };
+    const press = struct {
+        fn twice() void {
+            std.Io.sleep(std.testing.io, .{ .nanoseconds = 300 * std.time.ns_per_ms }, .awake) catch {};
+            _ = interrupt.testConsoleEvent(0);
+            _ = interrupt.testConsoleEvent(1);
+        }
+    };
+    {
+        const presser = try std.Thread.spawn(.{}, press.twice, .{});
+        const code = try proc.runInteractive(io, argv, ".", null);
+        presser.join();
+        try std.testing.expectEqual(@as(u8, 0), code);
+        try std.testing.expect(!interrupt.didEscape());
+    }
+    const presser = try std.Thread.spawn(.{}, press.twice, .{});
+    const code = try proc.runInheritEnv(io, argv, ".", null);
+    presser.join();
+    try std.testing.expectEqual(interrupt.code, code);
+    try std.testing.expect(interrupt.didEscape());
 }

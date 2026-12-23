@@ -114,8 +114,19 @@ pub fn runInherit(io: Io, argv: []const []const u8, cwd: []const u8) !u8 {
 /// runInheritEnv is runInherit with an explicit environment (e.g. a PATH that
 /// includes the alias's `.nix/scripts` dir). A null env inherits the parent's.
 pub fn runInheritEnv(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map) !u8 {
-    const escape = try interrupt.arm();
-    defer if (escape != null) interrupt.disarm();
+    return runAttached(io, argv, cwd, env, .foreground);
+}
+
+/// runInteractive hands the console to an interactive program (a shell, an
+/// editor): repeated interrupts belong to it, so the wrapper never ends it.
+pub fn runInteractive(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map) !u8 {
+    return runAttached(io, argv, cwd, env, .interactive);
+}
+
+fn runAttached(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map, mode: interrupt.Mode) !u8 {
+    const armed = try interrupt.arm(mode);
+    defer if (armed != null) interrupt.disarm();
+    const escape = if (mode == .foreground) armed else null;
     var child = try spawner.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
@@ -308,7 +319,7 @@ pub fn runShellInherit(
     const line_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, line);
     const cwd_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, cwd);
     const block: ?std.process.Environ.WindowsBlock = if (env) |m| try m.createWindowsBlock(arena, .{}) else null;
-    const escape = (try interrupt.arm()).?;
+    const escape = (try interrupt.arm(.foreground)).?;
     defer interrupt.disarm();
     var si: w.STARTUPINFOW = std.mem.zeroes(w.STARTUPINFOW);
     si.cb = @sizeOf(w.STARTUPINFOW);

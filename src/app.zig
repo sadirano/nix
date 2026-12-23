@@ -391,7 +391,7 @@ pub fn openFileInEditor(app: *App, path: []const u8, line: []const u8, cwd: []co
     try argv.append(app.arena, ed);
     for (tail) |a| try argv.append(app.arena, a);
     try app.out.flush();
-    return proc.runInherit(app.io, argv.items, cwd) catch |e| {
+    return proc.runInteractive(app.io, argv.items, cwd, null) catch |e| {
         try app.err.print("nix: editor {s}: {s}\n", .{ ed, @errorName(e) });
         return 1;
     };

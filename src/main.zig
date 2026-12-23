@@ -558,7 +558,7 @@ fn cmdEdit(app: *App, alias: []const u8, files: [][]const u8) !u8 {
         for (files) |f| try argv.append(app.arena, f);
     }
     try app.out.flush();
-    return proc.runInherit(app.io, argv.items, dir) catch |e| {
+    return proc.runInteractive(app.io, argv.items, dir, null) catch |e| {
         try app.err.print("nix: editor {s}: {s}\n", .{ ed, @errorName(e) });
         return 1;
     };
