@@ -186,9 +186,10 @@ pub fn updateAlias(arena: std.mem.Allocator, io: Io, home: []const u8, name: []c
     var aliases = try loadAliases(arena, data);
     for (aliases.items) |*a| {
         if (!std.mem.eql(u8, a.name, name)) continue;
-        if (!eqlFoldAscii(a.path, path)) {
-            const expected = confirmed orelse return a.path;
+        if (confirmed) |expected| {
             if (!std.mem.eql(u8, a.path, expected)) return error.AliasChanged;
+        } else if (!eqlFoldAscii(a.path, path)) {
+            return a.path;
         }
         a.path = path;
         try saveAliases(arena, io, home, aliases.items);
@@ -223,6 +224,11 @@ test "repoint confirmation preserves other edits and rejects a changed target" {
     try std.testing.expectEqualStrings("work", aliases.items[1].name);
     try std.testing.expectEqualStrings("new", aliases.items[1].path);
     try std.testing.expectError(error.AliasChanged, updateAlias(a, io, home, "work", "third", asked));
+
+    const pending = (try updateAlias(a, io, home, "work", "project", null)).?;
+    try std.testing.expectEqual(null, try updateAlias(a, io, home, "work", "Project", pending));
+    try std.testing.expectError(error.AliasChanged, updateAlias(a, io, home, "work", "project", pending));
+    try std.testing.expectEqualStrings("Project", (try scanForAlias(a, try readAliasesFile(a, io, home), "work")).?);
 }
 
 /// listNames returns lowercase alias names, sorted. Lowercased like

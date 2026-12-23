@@ -1,4 +1,4 @@
-//! Windows kill-on-close job for a process and its descendants.
+//! Windows job for a process and its descendants.
 
 const std = @import("std");
 const Io = std.Io;
@@ -53,31 +53,42 @@ pub const Job = struct {
     handle: ?windows.HANDLE = null,
 
     pub fn create() !Job {
+        return createWithKillOnClose(true);
+    }
+
+    pub fn createWithKillOnClose(kill_on_close: bool) !Job {
         if (comptime @import("builtin").os.tag != .windows) return .{};
         const handle = CreateJobObjectW(null, null) orelse return error.JobCreationFailed;
         errdefer windows.CloseHandle(handle);
-        var limits = ExtendedLimits{};
-        limits.basic.flags = 0x2000;
-        if (SetInformationJobObject(handle, 9, &limits, @sizeOf(ExtendedLimits)) == 0) return error.JobConfigurationFailed;
+        if (kill_on_close) {
+            var limits = ExtendedLimits{};
+            limits.basic.flags = 0x2000;
+            if (SetInformationJobObject(handle, 9, &limits, @sizeOf(ExtendedLimits)) == 0) return error.JobConfigurationFailed;
+        }
         return .{ .handle = handle };
     }
 
     pub fn attachResume(self: Job, child: *std.process.Child, io: Io) !void {
         if (comptime @import("builtin").os.tag != .windows) return;
-        if (AssignProcessToJobObject(self.handle.?, child.id.?) == 0) {
+        self.attachAndResume(child.id.?, child.thread_handle) catch |err| {
             child.kill(io);
-            return error.JobAssignmentFailed;
-        }
-        if (ResumeThread(child.thread_handle) == std.math.maxInt(u32)) {
-            _ = self.terminate();
-            child.kill(io);
-            return error.JobResumeFailed;
-        }
+            return err;
+        };
+    }
+
+    pub fn attachAndResume(self: Job, process: windows.HANDLE, thread: windows.HANDLE) !void {
+        if (AssignProcessToJobObject(self.handle.?, process) == 0) return error.JobAssignmentFailed;
+        errdefer _ = self.terminate();
+        if (ResumeThread(thread) == std.math.maxInt(u32)) return error.JobResumeFailed;
     }
 
     pub fn terminate(self: Job) bool {
+        return self.terminateWithCode(1);
+    }
+
+    pub fn terminateWithCode(self: Job, code: u32) bool {
         if (comptime @import("builtin").os.tag != .windows) return true;
-        return TerminateJobObject(self.handle.?, 1) != 0;
+        return TerminateJobObject(self.handle.?, code) != 0;
     }
 
     pub fn close(self: *Job) void {

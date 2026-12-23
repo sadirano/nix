@@ -874,6 +874,11 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
     const captured = try std.json.parseFromSlice([][]const u8, c.arena, capture, .{});
     defer captured.deinit();
     c.check(code == 0 and captured.value.len == 2 and pathEql(captured.value[0], join(c, &.{ project, "first.txt" })) and pathEql(captured.value[1], join(c, &.{ project, "second.txt" })), "SW3 CRLF selections pass clean editor arguments", .{ .code = code, .out = capture, .err = "" });
+    const archive_code = try @import("open.zig").openSelectionsInEditor(&app, project, "archive.tar: inner.txt:5:match", true);
+    const archive_capture = readFileOr(c, join(c, &.{ project, "sw3-editor-args.json" }), "[]");
+    const archive_args = try std.json.parseFromSlice([]const []const u8, c.arena, archive_capture, .{});
+    defer archive_args.deinit();
+    c.check(archive_code == 0 and archive_args.value.len == 1 and pathEql(archive_args.value[0], join(c, &.{ project, "archive.tar" })), "grep selection with a nonnumeric locator opens its file", .{ .code = archive_code, .out = archive_capture, .err = "" });
     _ = try c.run(&.{ "sw3", "--remove" });
     _ = try c.run(&.{ "sw3race", "--remove" });
     _ = try c.run(&.{ "sw3drive", "--remove" });

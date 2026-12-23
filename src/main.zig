@@ -128,7 +128,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (write_err == error.BrokenPipe) return;
     }
     if (code != 0) {
-        hold.onFailure(&app);
+        if (!@import("interrupt.zig").didEscape()) hold.onFailure(&app);
         std.process.exit(@intCast(code));
     }
     hold.onSuccess(&app);

@@ -184,14 +184,11 @@ pub fn openSelectionsInEditor(app: *App, target: []const u8, selection: []const 
         const line = std.mem.trimEnd(u8, row, "\r");
         if (line.len == 0) continue;
         if (has_lines) {
-            // split into at most 3 parts on ':', drive-letter aware
             const fl = splitGrepRow(line);
-            if (fl.line.len > 0) {
-                try targets.append(app.arena, .{ .file = try absUnder(app, target, fl.file), .line = fl.line });
-                continue;
-            }
+            try targets.append(app.arena, .{ .file = try absUnder(app, target, fl.file), .line = fl.line });
+        } else {
+            try targets.append(app.arena, .{ .file = try absUnder(app, target, line), .line = "" });
         }
-        try targets.append(app.arena, .{ .file = try absUnder(app, target, line), .line = "" });
     }
     if (targets.items.len == 0) return 0;
     // VS Code (goto family) only applies the line jump to the FIRST file when

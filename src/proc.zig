@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const interrupt = @import("interrupt.zig");
+const Job = @import("job.zig").Job;
 const spawner = @import("spawn.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -113,10 +114,8 @@ pub fn runInherit(io: Io, argv: []const []const u8, cwd: []const u8) !u8 {
 /// runInheritEnv is runInherit with an explicit environment (e.g. a PATH that
 /// includes the alias's `.nix/scripts` dir). A null env inherits the parent's.
 pub fn runInheritEnv(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const std.process.Environ.Map) !u8 {
-    const protected = interrupt.protectInheritedWait(true);
-    defer if (protected) {
-        _ = interrupt.protectInheritedWait(false);
-    };
+    const escape = try interrupt.arm();
+    defer if (escape != null) interrupt.disarm();
     var child = try spawner.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
@@ -124,9 +123,15 @@ pub fn runInheritEnv(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*c
         .stdout = .inherit,
         .stderr = .inherit,
         .environ_map = env,
+        .start_suspended = escape != null,
     });
+    errdefer child.kill(io);
+    const forced = if (is_windows and escape != null)
+        try waitForeground(io, child.id.?, child.thread_handle, escape.?)
+    else
+        false;
     const term = try child.wait(io);
-    return exitCode(term);
+    return if (forced) interrupt.code else exitCode(term);
 }
 
 /// runDetached starts argv in cwd without waiting (fire-and-forget). Used for
@@ -153,10 +158,10 @@ pub fn runDetachedEnv(io: Io, argv: []const []const u8, cwd: ?[]const u8, no_win
     _ = &child;
 }
 
-const CmdMode = enum { keep, close };
+pub const CmdMode = enum { keep, close };
 
 /// /s consumes the synthetic outer pair and preserves the command's quotes.
-fn cmdParams(arena: std.mem.Allocator, mode: CmdMode, command: []const u8) ![]const u8 {
+pub fn cmdParams(arena: std.mem.Allocator, mode: CmdMode, command: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "{s}/s /{s} \"{s}\"", .{ if (mode == .close) "/d " else "", if (mode == .keep) "k" else "c", command });
 }
 
@@ -244,6 +249,22 @@ pub fn spawnNewConsole(
 extern "kernel32" fn GetExitCodeProcess(hProcess: *anyopaque, lpExitCode: *u32) callconv(.winapi) i32;
 extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn SetHandleInformation(hObject: *anyopaque, dwMask: u32, dwFlags: u32) callconv(.winapi) i32;
+extern "kernel32" fn TerminateProcess(process: *anyopaque, exit_code: u32) callconv(.winapi) i32;
+extern "kernel32" fn WaitForSingleObject(handle: *anyopaque, timeout: u32) callconv(.winapi) u32;
+
+fn waitForeground(io: Io, process: *anyopaque, thread: *anyopaque, escape: *anyopaque) !bool {
+    var job = try Job.createWithKillOnClose(false);
+    defer job.close();
+    // Assign before the child's first instruction so every descendant inherits
+    // the job. Closing it on normal exit leaves intentional background work alive.
+    try job.attachAndResume(process, thread);
+    errdefer _ = job.terminateWithCode(interrupt.code);
+    if (!try interrupt.waitForEscape(process, escape)) return false;
+    if (!job.terminateWithCode(interrupt.code)) return error.ForegroundJobFailed;
+    job.drain(io);
+    interrupt.recordEscape();
+    return true;
+}
 
 /// inheritableStdHandle returns one of this process's standard handles, marked
 /// inheritable so a child spawned with bInheritHandles can actually use it.
@@ -287,6 +308,8 @@ pub fn runShellInherit(
     const line_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, line);
     const cwd_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, cwd);
     const block: ?std.process.Environ.WindowsBlock = if (env) |m| try m.createWindowsBlock(arena, .{}) else null;
+    const escape = (try interrupt.arm()).?;
+    defer interrupt.disarm();
     var si: w.STARTUPINFOW = std.mem.zeroes(w.STARTUPINFOW);
     si.cb = @sizeOf(w.STARTUPINFOW);
     // Hand the child this process's own stdio explicitly, so a redirected
@@ -302,7 +325,7 @@ pub fn runShellInherit(
         null,
         null,
         .TRUE, // this console and its stdio are exactly what the child should get
-        .{ .create_unicode_environment = block != null },
+        .{ .create_unicode_environment = block != null, .create_suspended = true },
         if (block) |b| b.slice.ptr else null,
         cwd_w.ptr,
         &si,
@@ -313,101 +336,19 @@ pub fn runShellInherit(
         w.CloseHandle(pi.hThread);
         w.CloseHandle(pi.hProcess);
     }
-    if (interrupt.waitFor(pi.hProcess)) |interrupted| return interrupted;
+    errdefer _ = TerminateProcess(pi.hProcess, interrupt.code);
+    const forced = try waitForeground(io, pi.hProcess, pi.hThread, escape);
+    if (forced) {
+        _ = WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
+        return interrupt.code;
+    }
+    if (interrupt.fired()) return interrupt.code;
     var code: u32 = 1;
     if (GetExitCodeProcess(pi.hProcess, &code) == 0) return error.SpawnFailed;
     // Exit codes are a byte here as everywhere else in nix; a status that
     // truncates to zero must not be reported as success.
     const low: u8 = @truncate(code);
     return if (low == 0 and code != 0) 1 else low;
-}
-
-// ShellExecuteExW is the only way to raise privileges: elevation is a shell
-// service (it prompts through UAC and starts the process under a different
-// token), not something CreateProcess can ask for. shell32 is loaded lazily,
-// like the clipboard's user32 - a console app does not otherwise pull it in,
-// and the resolve hot path must not pay for a DLL that only `sudo` actions use.
-const SHELLEXECUTEINFOW = extern struct {
-    cbSize: u32,
-    fMask: u32,
-    hwnd: ?*anyopaque,
-    lpVerb: ?[*:0]const u16,
-    lpFile: ?[*:0]const u16,
-    lpParameters: ?[*:0]const u16,
-    lpDirectory: ?[*:0]const u16,
-    nShow: i32,
-    hInstApp: ?*anyopaque,
-    lpIDList: ?*anyopaque,
-    lpClass: ?[*:0]const u16,
-    hkeyClass: ?*anyopaque,
-    dwHotKey: u32,
-    hIcon: ?*anyopaque,
-    hProcess: ?*anyopaque,
-};
-const ShellExecuteExWFn = *const fn (*SHELLEXECUTEINFOW) callconv(.winapi) i32;
-extern "kernel32" fn LoadLibraryA(lpLibFileName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
-extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
-extern "kernel32" fn GetLastError() callconv(.winapi) u32;
-
-/// ElevateError is spelled out rather than inferred because off Windows the
-/// function returns on its first line, and an inferred set would then hold only
-/// the errors that early return can produce. Callers that name
-/// error.ElevationDeclined (run.zig does, to report a refusal as a decision)
-/// would stop compiling for every non-Windows target, which the linux compile
-/// check catches.
-pub const ElevateError = error{
-    /// No elevation here: not Windows, or shell32/ShellExecuteExW is missing.
-    ElevationUnsupported,
-    /// "No" at the UAC prompt.
-    ElevationDeclined,
-    /// The shell refused for any other reason.
-    SpawnFailed,
-    OutOfMemory,
-    /// A command string that is not valid WTF-8 cannot be handed to the wide
-    /// API. Unreachable in practice - argv arrives as WTF-8 already.
-    InvalidWtf8,
-};
-
-/// spawnElevated starts `command` in an ELEVATED shell of its own, after the
-/// UAC prompt the user answers. It never waits: an elevated process runs under
-/// a different token and cannot write into this console, so it gets its own
-/// window (`/k`, so it stays up and its output can be read) and nix returns as
-/// soon as it is started.
-///
-/// error.ElevationDeclined is the ordinary outcome of answering "No" at the UAC
-/// prompt - a decision, not a fault, and callers report it as such.
-///
-/// There is no environment parameter because ShellExecuteEx has nowhere to put
-/// one: the elevated process is built by the shell, with the invoking user's
-/// own environment. Anything the command needs to inherit has to be written
-/// into the command string itself (see run.zig's elevated prelude).
-pub fn spawnElevated(arena: std.mem.Allocator, command: []const u8, cwd: []const u8, comspec: []const u8) ElevateError!void {
-    if (!is_windows) return error.ElevationUnsupported;
-    const shell32 = LoadLibraryA("shell32.dll") orelse return error.ElevationUnsupported;
-    const exec: ShellExecuteExWFn = @ptrCast(@alignCast(GetProcAddress(shell32, "ShellExecuteExW") orelse
-        return error.ElevationUnsupported));
-
-    // Elevation needs the working-directory guard to run before any AutoRun
-    // command and to read exclamation marks in the directory literally.
-    const params = try std.fmt.allocPrint(arena, "/d /v:off {s}", .{try cmdParams(arena, .keep, command)});
-    var info: SHELLEXECUTEINFOW = std.mem.zeroes(SHELLEXECUTEINFOW);
-    info.cbSize = @sizeOf(SHELLEXECUTEINFOW);
-    // NOASYNC: nix usually exits within milliseconds of this call, and without
-    // it the elevation request can be abandoned with the process that made it.
-    // FLAG_NO_UI: the shell must not put up its own error dialog - a modal box
-    // nobody asked for blocks the terminal until someone clicks it, and nix
-    // reports the failure itself. It does not touch the UAC consent prompt.
-    info.fMask = 0x00000100 | 0x00000400; // SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI
-    info.lpVerb = (try std.unicode.wtf8ToWtf16LeAllocZ(arena, "runas")).ptr;
-    info.lpFile = (try std.unicode.wtf8ToWtf16LeAllocZ(arena, comspec)).ptr;
-    info.lpParameters = (try std.unicode.wtf8ToWtf16LeAllocZ(arena, params)).ptr;
-    info.lpDirectory = (try std.unicode.wtf8ToWtf16LeAllocZ(arena, cwd)).ptr;
-    info.nShow = 1; // SW_SHOWNORMAL
-    if (exec(&info) != 0) return;
-    return switch (GetLastError()) {
-        1223 => error.ElevationDeclined, // ERROR_CANCELLED - "No" at the prompt
-        else => error.SpawnFailed,
-    };
 }
 
 /// psShell picks the PowerShell a `.ps1` should be invoked through: `pwsh`
@@ -890,4 +831,51 @@ test "capture returns the child's output and its exit code" {
     });
     try std.testing.expectEqual(@as(u8, 3), res.code);
     try std.testing.expect(std.mem.indexOf(u8, res.output, "hello") != null);
+}
+
+extern "kernel32" fn OpenProcess(access: u32, inherit: i32, pid: u32) callconv(.winapi) ?*anyopaque;
+
+test "two foreground interrupts stop the child tree and return 130" {
+    if (!is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cwd = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(cwd);
+    const fixture = struct {
+        dir: Io.Dir,
+        grandchild: ?*anyopaque = null,
+        survived_first: bool = false,
+
+        fn deliver(self: *@This()) void {
+            const test_io = std.testing.io;
+            for (0..500) |_| {
+                const contents = self.dir.readFileAlloc(test_io, "grandchild.pid", std.testing.allocator, .limited(32)) catch {
+                    Io.sleep(test_io, .{ .nanoseconds = 10 * std.time.ns_per_ms }, .awake) catch return;
+                    continue;
+                };
+                defer std.testing.allocator.free(contents);
+                const pid = std.fmt.parseInt(u32, contents, 10) catch continue;
+                const handle = OpenProcess(0x00100000, 0, pid) orelse continue; // SYNCHRONIZE
+                self.grandchild = handle;
+                _ = interrupt.testConsoleEvent(0);
+                self.survived_first = WaitForSingleObject(handle, 100) == 258;
+                _ = interrupt.testConsoleEvent(1);
+                return;
+            }
+        }
+    };
+    var observer: fixture = .{ .dir = tmp.dir };
+    const thread = try std.Thread.spawn(.{}, fixture.deliver, .{&observer});
+    const result = runInherit(io, &.{
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        "$child = Start-Process cmd.exe -ArgumentList '/d /c ping -n 12 127.0.0.1 > nul' -NoNewWindow -PassThru; " ++
+            "[IO.File]::WriteAllText('grandchild.pid', [string]$child.Id); $child.WaitForExit()",
+    }, cwd);
+    thread.join();
+    const grandchild = observer.grandchild orelse return error.NoGrandchild;
+    defer std.os.windows.CloseHandle(grandchild);
+    try std.testing.expect(observer.survived_first);
+    try std.testing.expectEqual(interrupt.code, try result);
+    try std.testing.expectEqual(@as(u32, 0), WaitForSingleObject(grandchild, 0));
 }

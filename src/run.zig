@@ -6,6 +6,7 @@ const std = @import("std");
 const Io = std.Io;
 const app_zig = @import("app.zig");
 const proc = @import("proc.zig");
+const elevate = @import("elevate.zig");
 const store = @import("store.zig");
 const lowerDup = @import("util.zig").lowerDup;
 const actions = @import("actions.zig");
@@ -17,7 +18,6 @@ const segments = @import("segments.zig");
 const provenance = @import("provenance.zig");
 const packs = @import("packs.zig");
 const env_zig = @import("env.zig");
-const interrupt = @import("interrupt.zig");
 const compose = @import("compose.zig");
 const jobs = @import("jobs.zig");
 const jobrun = @import("jobrun.zig");
@@ -680,13 +680,6 @@ pub fn runShellString(app: *App, command: []const u8, alias: []const u8, dir: []
         app.last_alias = alias;
         app.last_action = name;
     }
-    // Ctrl-C is intercepted for exactly the length of the child's run, so that
-    // an abandoned build still fires its notification instead of taking nix
-    // down mid-sentence. Disarmed on the way
-    // out, including the error paths - outside this window Ctrl-C keeps meaning
-    // "stop now", which is what it should mean at a picker or a prompt.
-    interrupt.arm();
-    defer interrupt.disarm();
     return proc.runShellInherit(app.arena, app.io, cmd, dir, env) catch |e| {
         try app.err.print("nix: run action: {s}\n", .{@errorName(e)});
         return 1;
@@ -732,18 +725,23 @@ fn inShell(app: *App, shell: actions.Shell, command: []const u8) !?[]const u8 {
 /// here: `--outside`, a palette multi-pick, and every elevated action. The
 /// child gets a console of its own, so its output is visible.
 fn startWindowed(app: *App, command: []const u8, alias: []const u8, dir: []const u8, name: []const u8) !u8 {
-    const env = (try aliasRunEnv(app, alias, dir, .run)) orelse return 1;
+    const bare = stripSudo(command);
+    const cwd = if (bare != null) elevate.workingDirectory(app.arena, dir) catch |e| {
+        try app.err.print("nix: resolve elevated working directory \"{s}\": {s}\n", .{ dir, @errorName(e) });
+        return 1;
+    } else dir;
+    const env = (try aliasRunEnv(app, alias, cwd, .run)) orelse return 1;
     try app.out.flush();
-    if (stripSudo(command)) |bare| {
+    if (bare) |action| {
         const comspec = env.get("COMSPEC") orelse "cmd.exe";
-        const line = elevatedCommand(app.arena, app.home, app.env_vars, app.ctx_vars, bare, alias, dir) catch |e| switch (e) {
+        const launch = elevatedCommand(app.arena, app.home, app.env_vars, app.ctx_vars, action, alias, cwd) catch |e| switch (e) {
             error.InvalidElevatedDirectory => {
-                try app.err.writeAll("nix: the elevated working directory contains characters cmd cannot pass literally\n");
+                try app.err.print("nix: elevated working directory \"{s}\" cannot be quoted for cmd\n", .{cwd});
                 return 1;
             },
             else => return e,
         };
-        proc.spawnElevated(app.arena, line, dir, comspec) catch |e| {
+        elevate.spawnElevated(app.arena, launch, cwd, comspec) catch |e| {
             switch (e) {
                 error.ElevationDeclined => try app.err.writeAll("nix: elevation declined - nothing was run\n"),
                 else => try app.err.print("nix: elevate: {s}\n", .{@errorName(e)}),
@@ -789,19 +787,25 @@ fn elevatedCommand(
     command: []const u8,
     alias: []const u8,
     dir: []const u8,
-) ![]const u8 {
+) !elevate.ElevatedCommand {
     // ShellExecuteEx can start cmd in the system directory. Establish cwd
     // explicitly (including UNC shares) and exit before any action on failure.
     for (dir) |c| {
-        if (c == '"' or c == '%' or std.ascii.isControl(c)) return error.InvalidElevatedDirectory;
+        if (c == '"' or std.ascii.isControl(c)) return error.InvalidElevatedDirectory;
     }
+    const scripts = try scriptPath(arena, home, alias, dir, ";");
+    const needs_path_transport = std.mem.indexOfScalar(u8, dir, '%') != null or
+        std.mem.indexOfScalar(u8, scripts, '%') != null;
+    const cwd_arg = if (needs_path_transport) "%NIX_ELEVATED_CWD%" else dir;
+    const script_arg = if (needs_path_transport) "%NIX_ELEVATED_SCRIPTS%" else scripts;
     var buf: std.ArrayList(u8) = .empty;
-    try buf.print(arena, "pushd \"{s}\" || exit /b 1 & ", .{dir});
-    try setVar(arena, &buf, "PATH", try std.fmt.allocPrint(arena, "{s};%PATH%", .{try scriptPath(arena, home, alias, dir, ";")}));
+    try buf.print(arena, "pushd \"{s}\" || exit /b 1 & ", .{cwd_arg});
+    try setVar(arena, &buf, "PATH", try std.fmt.allocPrint(arena, "{s};%PATH%", .{script_arg}));
     if (alias.len > 0) {
         try setVar(arena, &buf, "NIX_ALIAS", alias);
-        try setVar(arena, &buf, "NIX_ALIAS_PATH", dir);
+        try setVar(arena, &buf, "NIX_ALIAS_PATH", cwd_arg);
     }
+    if (needs_path_transport) try buf.appendSlice(arena, "set \"NIX_ELEVATED_CWD=\" & set \"NIX_ELEVATED_SCRIPTS=\" & ");
     for (env_vars) |kv| {
         try setVar(arena, &buf, kv.key, kv.value);
     }
@@ -809,7 +813,7 @@ fn elevatedCommand(
         try setVar(arena, &buf, kv.key, kv.value);
     }
     try buf.appendSlice(arena, command);
-    return buf.items;
+    return .{ .line = buf.items, .script_dirs = if (needs_path_transport) scripts else null };
 }
 
 /// setVar appends one `set "K=V" & ` statement. A value carrying a double quote
@@ -877,6 +881,7 @@ pub fn runAction(app: *App, command: []const u8, alias: []const u8, dir: []const
     if (cfg.notify_on_finish.len == 0) return runShellString(app, command, alias, dir, name, false, shell);
     const t0 = Io.Clock.awake.now(app.io).nanoseconds;
     const code = try runShellString(app, command, alias, dir, name, false, shell);
+    if (@import("interrupt.zig").didEscape()) return code;
     const ms = elapsedMs(app.io, t0);
     const ok = code == 0;
     // Silence is decided AFTER the run, from what it cost and what it was
@@ -941,7 +946,7 @@ test "elevatedCommand: the alias context is carried in, PATH extended not replac
     defer arena_state.deinit();
     const a = arena_state.allocator();
 
-    const line = try elevatedCommand(a, "H", &.{}, &.{}, "install.ps1", "acme", "D");
+    const line = (try elevatedCommand(a, "H", &.{}, &.{}, "install.ps1", "acme", "D")).line;
     // The command itself is last and untouched - everything before it is prelude.
     try std.testing.expect(std.mem.endsWith(u8, line, "install.ps1"));
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"NIX_ALIAS=acme\"") != null);
@@ -952,8 +957,15 @@ test "elevatedCommand: the alias context is carried in, PATH extended not replac
     // A value that would break out of its own quotes is dropped, not escaped:
     // this string is about to be parsed by a shell running as administrator.
     const hostile = [_]segments.Var{.{ .key = "K", .value = "x\" & del /q *" }};
-    const guarded = try elevatedCommand(a, "H", &.{}, &hostile, "install.ps1", "acme", "D");
+    const guarded = (try elevatedCommand(a, "H", &.{}, &hostile, "install.ps1", "acme", "D")).line;
     try std.testing.expect(std.mem.indexOf(u8, guarded, "del /q") == null);
+}
+
+fn testElevatedCommand(arena: std.mem.Allocator, io: Io, command: elevate.ElevatedCommand, cwd: []const u8, initial_cwd: []const u8) !u8 {
+    if (command.script_dirs == null) return proc.runShellInherit(arena, io, command.line, initial_cwd, null);
+    const launch = try elevate.launchArgs(arena, command, cwd, "cmd.exe", .close);
+    const encoded = launch.params["-NoProfile -EncodedCommand ".len..];
+    return proc.runInherit(io, &.{ launch.exe, "-NoProfile", "-EncodedCommand", encoded }, initial_cwd);
 }
 
 test "elevated command establishes cwd and skips the whole action if it cannot" {
@@ -971,15 +983,36 @@ test "elevated command establishes cwd and skips the whole action if it cannot" 
     const command = "echo first>first.txt & echo second>second.txt";
 
     const line = try elevatedCommand(a, root, &.{}, &.{}, command, "", project);
-    try std.testing.expectEqual(@as(u8, 0), try proc.runShellInherit(a, io, line, root, null));
+    try std.testing.expectEqual(@as(u8, 0), try testElevatedCommand(a, io, line, project, root));
     try tmp.dir.access(io, "project & space/first.txt", .{});
     try tmp.dir.access(io, "project & space/second.txt", .{});
 
     const invalid = try elevatedCommand(a, root, &.{}, &.{}, command, "", missing);
-    try std.testing.expectEqual(@as(u8, 1), try proc.runShellInherit(a, io, invalid, root, null));
+    try std.testing.expectEqual(@as(u8, 1), try testElevatedCommand(a, io, invalid, missing, root));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "first.txt", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "second.txt", .{}));
-    try std.testing.expectError(error.InvalidElevatedDirectory, elevatedCommand(a, root, &.{}, &.{}, command, "", "project%name"));
+    for ([_][]const u8{ "100% Complete", "100% Complete %PATH%!" }) |name| {
+        try tmp.dir.createDir(io, name, .default_dir);
+        const percent_dir = try std.fs.path.join(a, &.{ root, name });
+        const percent = try elevatedCommand(a, root, &.{}, &.{}, command ++ " & set NIX_ALIAS_PATH>alias.txt & set PATH>path.txt", "project", percent_dir);
+        try std.testing.expectEqual(@as(u8, 0), try testElevatedCommand(a, io, percent, percent_dir, root));
+        try tmp.dir.access(io, try std.fs.path.join(a, &.{ name, "first.txt" }), .{});
+        try tmp.dir.access(io, try std.fs.path.join(a, &.{ name, "second.txt" }), .{});
+        const alias_record = try tmp.dir.readFileAlloc(io, try std.fs.path.join(a, &.{ name, "alias.txt" }), a, .unlimited);
+        try std.testing.expectEqualStrings(percent_dir, std.mem.trimEnd(u8, alias_record["NIX_ALIAS_PATH=".len..], "\r\n"));
+        const path_record = try tmp.dir.readFileAlloc(io, try std.fs.path.join(a, &.{ name, "path.txt" }), a, .unlimited);
+        try std.testing.expect(std.mem.indexOf(u8, path_record, percent_dir) != null);
+    }
+}
+
+test "elevated cwd resolves a relative registered path in the caller" {
+    if (!proc.is_windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var expected: [std.fs.max_path_bytes]u8 = undefined;
+    const len = try std.process.currentPath(std.testing.io, &expected);
+    const cwd = try elevate.workingDirectory(arena.allocator(), ".");
+    try std.testing.expectEqualStrings(expected[0..len], cwd);
 }
 
 test "elevatedCommand: env.toml and context variables travel, secrets included" {
@@ -995,7 +1028,7 @@ test "elevatedCommand: env.toml and context variables travel, secrets included" 
         .{ .key = "CLIENT", .value = "northwind" },
         .{ .key = "VAULT_TOKEN", .value = "s.abc123", .secret = true },
     };
-    const line = try elevatedCommand(a, "H", &vars, &ctx, "deploy.ps1", "acme", "D");
+    const line = (try elevatedCommand(a, "H", &vars, &ctx, "deploy.ps1", "acme", "D")).line;
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"DATABASE_URL=postgres://box/dev\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"ACME_TOKEN=hunter2\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, line, "set \"CLIENT=northwind\"") != null);
