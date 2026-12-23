@@ -1,0 +1,26 @@
+# nix tool pack for kowalski. Install with `nix --pack install <this file>`;
+# then `x <alias> :kow <verb> [args...]` runs kowalski with no shell.
+#
+# Project verbs pass the alias as an opaque key (`--project-key {alias}`).
+# stop, pause, resume, note and rename take no key: they act machine-wide or
+# on a task, whichever alias they are run from. Posting is not in the pack.
+
+[pack]
+format = 1
+name = "kow"
+exe = "kowalski"
+description = "kowalski task tracking, keyed by the alias"
+spec = ["--agent", "--json"]
+
+[verbs]
+status = ["status", "--project-key", "{alias}"]
+day = ["day", "--project-key", "{alias}"]
+tasks = ["tasks", "--project-key", "{alias}"]
+track = ["track", "--project-key", "{alias}"]
+parallel = ["parallel", "--project-key", "{alias}"]
+new = ["new", "--project-key", "{alias}"]
+stop = ["stop"]
+pause = ["pause"]
+resume = ["resume"]
+note = ["note"]
+rename = ["rename"]

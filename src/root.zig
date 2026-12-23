@@ -10,6 +10,7 @@ pub const context = @import("context.zig");
 pub const actions = @import("actions.zig");
 pub const jobs = @import("jobs.zig");
 pub const provenance = @import("provenance.zig");
+pub const packs = @import("packs.zig");
 pub const config = @import("config.zig");
 pub const clipboard = @import("clipboard.zig");
 pub const hook = @import("hook.zig");

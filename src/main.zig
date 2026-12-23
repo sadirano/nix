@@ -24,6 +24,7 @@ const history = @import("history.zig");
 const hold = @import("hold.zig");
 const doctor = @import("doctor.zig");
 const provenance = @import("provenance.zig");
+const packs = @import("packs.zig");
 const resolve = @import("resolve.zig");
 const open_zig = @import("open.zig");
 const grep = @import("grep.zig");
@@ -354,6 +355,7 @@ fn dispatchSystem(app: *App, flag: []const u8, rest: [][]const u8) !u8 {
         .sync_bin => bin_exports.cmdSyncBin(app),
         .secret => secret.cmdSecret(app, rest),
         .trust => provenance.cmdTrust(app, rest),
+        .pack => packs.cmdPack(app, rest),
         .agent => cmdAgent(app, rest),
         .quit => quit.cmdQuit(app, rest),
         .init => blk: {
@@ -897,6 +899,7 @@ fn cmdAgent(app: *App, rest: [][]const u8) !u8 {
         return 0;
     };
     const spec = agentdocs.find(name) orelse {
+        if (packs.lookup(app, name) catch return 1) |pack| return packs.agent(app, pack);
         try app.err.print("nix: no agent spec for \"{s}\" (run `nix --agent` to list topics)\n", .{name});
         return 1;
     };
