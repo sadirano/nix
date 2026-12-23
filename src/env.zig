@@ -180,7 +180,7 @@ pub fn centralPath(arena: std.mem.Allocator, home: []const u8, alias: []const u8
 /// actions.toml, so an unrelated action edit does not re-arm the environment
 /// approval.
 pub fn trustRecord(arena: std.mem.Allocator, body: []const u8) ![]const u8 {
-    return context.sha256Hex(arena, try std.fmt.allocPrint(arena, "env:{s}", .{body}));
+    return util.sha256Hex(arena, try std.fmt.allocPrint(arena, "env:{s}", .{body}));
 }
 
 /// Loaded is both layers as they stand on disk, already merged - plus what was
@@ -646,7 +646,7 @@ test "trustRecord: tracks the bytes, and cannot collide with an actions record" 
     try std.testing.expect(!std.mem.eql(u8, rec, try trustRecord(a, body ++ " ")));
     // The "env:" prefix is what keeps identical bytes in a different file from
     // approving this one.
-    try std.testing.expect(!std.mem.eql(u8, rec, try context.sha256Hex(a, body)));
+    try std.testing.expect(!std.mem.eql(u8, rec, try util.sha256Hex(a, body)));
 }
 
 test "problemText and Source.label describe dropped declarations and layers" {

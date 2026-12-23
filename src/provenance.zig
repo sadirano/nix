@@ -19,7 +19,6 @@ const segments = @import("segments.zig");
 const util = @import("util.zig");
 const refs_zig = @import("refs.zig");
 const resolve = @import("resolve.zig");
-const run_zig = @import("run.zig");
 const compose = @import("compose.zig");
 const env_zig = @import("env.zig");
 const trust_review = @import("trust_review.zig");
@@ -130,7 +129,7 @@ fn combinedRecord(app: *App, dir: []const u8, decl: ?[]const u8, name: []const u
         any = true;
     }
     if (!any) return null;
-    return try context.sha256Hex(app.arena, buf.items);
+    return try util.sha256Hex(app.arena, buf.items);
 }
 
 /// canPrompt is the gate's own question: a real console (app.hasConsole), and
@@ -368,11 +367,11 @@ fn actionRecordInput(arena: std.mem.Allocator, decl: []const u8, name: []const u
 /// to hold identical bytes could never approve one another, and so neither can
 /// collide with a context source's record (which hashes a pair).
 pub fn actionRecord(arena: std.mem.Allocator, decl: []const u8, name: []const u8, command: []const u8) ![]const u8 {
-    return context.sha256Hex(arena, try actionRecordInput(arena, decl, name, command));
+    return util.sha256Hex(arena, try actionRecordInput(arena, decl, name, command));
 }
 
 pub fn scriptRecord(arena: std.mem.Allocator, body: []const u8) ![]const u8 {
-    return context.sha256Hex(arena, try std.fmt.allocPrint(arena, "script:{s}", .{body}));
+    return util.sha256Hex(arena, try std.fmt.allocPrint(arena, "script:{s}", .{body}));
 }
 
 /// scriptLabel names one script's approval by its path, because recordTrust

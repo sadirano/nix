@@ -4,7 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const App = @import("app.zig").App;
 const app_zig = @import("app.zig");
-const context = @import("context.zig");
+const util = @import("util.zig");
 const proc = @import("proc.zig");
 
 pub const Baseline = struct { commit: []const u8 = "", bytes: []const u8 = "", reason: []const u8 = "" };
@@ -37,13 +37,13 @@ pub fn inWorkTree(app: *App, root: []const u8) !bool {
 /// bytes, or their LF-to-CRLF working-tree form. That form is the baseline, so
 /// an autocrlf checkout does not diff as every line changed.
 pub fn matches(arena: std.mem.Allocator, blob: []const u8, digest: []const u8) !?[]const u8 {
-    if (std.mem.eql(u8, try context.sha256Hex(arena, blob), digest)) return blob;
+    if (std.mem.eql(u8, try util.sha256Hex(arena, blob), digest)) return blob;
     var converted: std.ArrayList(u8) = .empty;
     for (blob, 0..) |b, i| {
         if (b == '\n' and (i == 0 or blob[i - 1] != '\r')) try converted.append(arena, '\r');
         try converted.append(arena, b);
     }
-    return if (std.mem.eql(u8, try context.sha256Hex(arena, converted.items), digest)) converted.items else null;
+    return if (std.mem.eql(u8, try util.sha256Hex(arena, converted.items), digest)) converted.items else null;
 }
 
 fn catBlob(app: *App, exe: []const u8, root: []const u8, commit: []const u8, path: []const u8) !?[]const u8 {
@@ -181,9 +181,9 @@ test "matches literal and LF-to-CRLF bytes only" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const raw = try context.sha256Hex(a, "a\nb\n");
-    const crlf = try context.sha256Hex(a, "a\r\nb\r\n");
-    const near = try context.sha256Hex(a, "a\r\nb\r\nx");
+    const raw = try util.sha256Hex(a, "a\nb\n");
+    const crlf = try util.sha256Hex(a, "a\r\nb\r\n");
+    const near = try util.sha256Hex(a, "a\r\nb\r\nx");
     try std.testing.expectEqualStrings("a\nb\n", (try matches(a, "a\nb\n", raw)).?);
     try std.testing.expectEqualStrings("a\r\nb\r\n", (try matches(a, "a\nb\n", crlf)).?);
     try std.testing.expect(try matches(a, "a\nb\n", near) == null);

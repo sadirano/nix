@@ -211,6 +211,14 @@ pub fn writeFileAtomic(arena: std.mem.Allocator, io: Io, path: []const u8, data:
     try Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io);
 }
 
+/// sha256Hex hashes bytes to lowercase hex, the shared primitive behind the
+/// trust record and the cache key.
+pub fn sha256Hex(arena: std.mem.Allocator, data: []const u8) ![]const u8 {
+    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
+    return std.fmt.allocPrint(arena, "{x}", .{&digest});
+}
+
 // ---- tests ------------------------------------------------------------------
 
 test lowerDup {

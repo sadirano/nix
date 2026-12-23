@@ -9,7 +9,6 @@ const store = @import("store.zig");
 const segments = @import("segments.zig");
 const segwalk = @import("segwalk.zig");
 const context = @import("context.zig");
-const run_zig = @import("run.zig");
 const picker = @import("picker.zig");
 const proc = @import("proc.zig");
 const util = @import("util.zig");

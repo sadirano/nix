@@ -204,14 +204,6 @@ pub fn splitRunLine(arena: std.mem.Allocator, line: []const u8) ![][]const u8 {
     return out.items;
 }
 
-/// sha256Hex hashes bytes to lowercase hex — the shared primitive behind both
-/// the trust record and the cache key.
-pub fn sha256Hex(arena: std.mem.Allocator, data: []const u8) ![]const u8 {
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
-    return std.fmt.allocPrint(arena, "{x}", .{&digest});
-}
-
 /// cacheKey hashes the fully expanded argv together with the script's content
 /// hash. Every input that actually mattered is present in the expanded argv by
 /// construction, so the key needs no dependency declarations and self-maintains
@@ -225,7 +217,7 @@ pub fn cacheKey(arena: std.mem.Allocator, argv: []const []const u8, script_hash:
         try buf.append(arena, 0x1f); // unit separator: cannot occur in a token
     }
     try buf.appendSlice(arena, script_hash);
-    return sha256Hex(arena, buf.items);
+    return util.sha256Hex(arena, buf.items);
 }
 
 /// findVar looks a name up in a var list (exact, case-sensitive — these are
@@ -269,7 +261,7 @@ pub fn underHome(raw_home: []const u8, path: []const u8) bool {
 /// script's content hash, combined. Approving covers exactly those bytes, so a
 /// `git pull` that rewrites only the script still invalidates the approval.
 pub fn trustRecord(arena: std.mem.Allocator, decl_hash: []const u8, script_hash: []const u8) ![]const u8 {
-    return sha256Hex(arena, try std.fmt.allocPrint(arena, "{s}:{s}", .{ decl_hash, script_hash }));
+    return util.sha256Hex(arena, try std.fmt.allocPrint(arena, "{s}:{s}", .{ decl_hash, script_hash }));
 }
 
 fn loadTrusted(app: *App) ![]actions.Action {
@@ -389,8 +381,8 @@ pub fn locate(app: *App, src: Source, alias: []const u8, dir: []const u8) !?Loca
         try app.err.print("  (looked in {s}, and {s})\n", .{ std.mem.join(app.arena, ", ", dirs) catch return null, dir });
         return null;
     };
-    const script_hash = try sha256Hex(app.arena, app_zig.readFileMaybe(app, script) orelse "");
-    const decl_hash = try sha256Hex(app.arena, app_zig.readFileMaybe(app, src.origin) orelse "");
+    const script_hash = try util.sha256Hex(app.arena, app_zig.readFileMaybe(app, script) orelse "");
+    const decl_hash = try util.sha256Hex(app.arena, app_zig.readFileMaybe(app, src.origin) orelse "");
     return .{
         .script = script,
         .script_hash = script_hash,

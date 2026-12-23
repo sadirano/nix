@@ -16,7 +16,7 @@
 //! cleanup ever wedges, the familiar escape still works.
 
 const std = @import("std");
-const proc = @import("proc.zig");
+const is_windows = @import("builtin").os.tag == .windows;
 
 const TRUE: i32 = 1;
 const FALSE: i32 = 0;
@@ -58,7 +58,7 @@ fn onConsoleEvent(kind: u32) callconv(.winapi) i32 {
 /// when already armed (the inner run of a nested spawn just keeps the outer
 /// arming) and a no-op off Windows.
 pub fn arm() void {
-    if (!proc.is_windows) return;
+    if (!is_windows) return;
     if (armed) return;
     seen = false;
     if (event == null) event = CreateEventW(null, TRUE, FALSE, null);
@@ -71,7 +71,7 @@ pub fn arm() void {
 /// disarm restores the default meaning of Ctrl-C. The event handle is kept for
 /// the next run of a chain.
 pub fn disarm() void {
-    if (!proc.is_windows) return;
+    if (!is_windows) return;
     if (!armed) return;
     _ = SetConsoleCtrlHandler(&onConsoleEvent, FALSE);
     armed = false;
@@ -80,14 +80,14 @@ pub fn disarm() void {
 /// fired reports whether the armed window saw an interrupt. Stays true after
 /// disarm so the caller can still tell why its child stopped.
 pub fn fired() bool {
-    if (!proc.is_windows) return false;
+    if (!is_windows) return false;
     return seen;
 }
 
 /// handle is the event for proc's wait to watch alongside the child, or null
 /// when nothing is armed, in which case the wait is on the child alone.
 pub fn handle() ?*anyopaque {
-    if (!proc.is_windows) return null;
+    if (!is_windows) return null;
     return if (armed) event else null;
 }
 
@@ -120,7 +120,7 @@ pub fn waitFor(child: *anyopaque) ?u8 {
 }
 
 test "SW3 a later wait does not inherit an interrupt" {
-    if (!proc.is_windows) return error.SkipZigTest;
+    if (!is_windows) return error.SkipZigTest;
     arm();
     try std.testing.expectEqual(TRUE, onConsoleEvent(CTRL_C_EVENT));
     disarm();

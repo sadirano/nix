@@ -88,7 +88,7 @@ pub fn digestFiles(app: *App, dir: []const u8, paths: []const []const u8) ![]Fil
         const body = app_zig.readFileMaybe(app, file) orelse continue;
         const relative = try std.mem.replaceOwned(u8, app.arena, refs.relativeTo(base, file), "\\", "/");
         const git_path = try onDiskRelative(app, base, relative);
-        const digest = try context.sha256Hex(app.arena, body);
+        const digest = try util.sha256Hex(app.arena, body);
         try out.append(app.arena, .{
             .root = root,
             .path = try refs.canonPath(app.arena, relative),
