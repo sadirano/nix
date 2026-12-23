@@ -512,11 +512,11 @@ test "[vars] stores templates under lowercased names and skips names @ cannot re
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const cfg = try parseConfig(arena.allocator(),
-        \[vars]
-        \Today = "{dd.MM.yyyy}"
-        \week_note = "notes/{yyyy}/{MM}" # journal
-        \bad-name = "{yyyy}"
-        \
+        \\[vars]
+        \\Today = "{dd.MM.yyyy}"
+        \\week_note = "notes/{yyyy}/{MM}" # journal
+        \\bad-name = "{yyyy}"
+        \\
     );
     try std.testing.expectEqual(@as(usize, 2), cfg.vars.len);
     try std.testing.expectEqualStrings("today", cfg.vars[0].name);
