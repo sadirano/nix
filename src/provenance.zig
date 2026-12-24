@@ -726,7 +726,7 @@ test "P1 recordTrust preserves a read-locked ledger" {
     }.update);
 }
 
-test "SW3 trust supersedes alias case variants" {
+test "trust supersedes alias case variants" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = std.testing.io;
