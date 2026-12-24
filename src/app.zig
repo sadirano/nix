@@ -369,6 +369,14 @@ pub fn pathTool(app: *App, name: []const u8) !?[]const u8 {
     return try absPath(app, path);
 }
 
+/// toolMissing reports an external tool that isn't on PATH and, on Windows, the
+/// command that installs it.
+pub fn toolMissing(app: *App, tool: []const u8, package: []const u8) !void {
+    try app.err.print("nix: {s} not found on PATH", .{tool});
+    if (proc.is_windows) try app.err.print(" - install it with `scoop install {s}`", .{package});
+    try app.err.writeAll("\n");
+}
+
 /// resolveEditor: $EDITOR, $VISUAL, then the first of
 /// nvim/vim/code/nano/notepad on PATH. Returns the full resolved path so spawn
 /// can recognise a .bat/.cmd. Do NOT wrap it in `cmd.exe /c` - Zig already

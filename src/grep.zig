@@ -102,7 +102,7 @@ fn buildSearchArgv(app: *App, bin: []const u8, relaxed: bool, extras: [][]const 
 fn fzfTool(app: *App) !?[]const u8 {
     if (!app_zig.hasConsole(app) or glean_pick.enabled(app)) return "";
     if (try app_zig.pathTool(app, "fzf")) |path| return path;
-    try app.err.writeAll("nix: fzf not found on PATH\n");
+    try app_zig.toolMissing(app, "fzf", "fzf");
     return null;
 }
 
@@ -148,7 +148,7 @@ fn ensureRgaConfig(app: *App, dir: []const u8, bin: []const u8) !bool {
 /// selections opened in the editor at the matched line.
 fn grepRg(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u8 {
     const bin = (try app_zig.pathTool(app, "rg")) orelse {
-        try app.err.writeAll("nix: ripgrep ('rg') not found on PATH\n");
+        try app_zig.toolMissing(app, "ripgrep ('rg')", "ripgrep");
         return 1;
     };
     const fzf_bin = (try fzfTool(app)) orelse return 1;
@@ -204,7 +204,7 @@ fn grepRg(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u
 /// the editor at their line.
 fn grepRga(app: *App, alias: []const u8, dir: []const u8, gargs: [][]const u8) !u8 {
     const bin = (try app_zig.pathTool(app, "rga")) orelse {
-        try app.err.writeAll("nix: ripgrep-all ('rga') not found on PATH\n");
+        try app_zig.toolMissing(app, "ripgrep-all ('rga')", "rga");
         return 1;
     };
     const fzf_bin = (try fzfTool(app)) orelse return 1;

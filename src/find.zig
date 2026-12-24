@@ -54,7 +54,7 @@ pub fn findPick(app: *App, alias: []const u8, dir: []const u8, args: [][]const u
     const native = glean_pick.enabled(app);
     const fzf_bin = if (app_zig.hasConsole(app) and !native) try app_zig.pathTool(app, "fzf") else "";
     if (fzf_bin == null) {
-        try app.err.writeAll("nix: fzf not found on PATH\n");
+        try app_zig.toolMissing(app, "fzf", "fzf");
         return .failed;
     }
     const query: []const u8 = if (args.len > 0) args[0] else "";
@@ -95,7 +95,7 @@ pub fn findPick(app: *App, alias: []const u8, dir: []const u8, args: [][]const u
         }
         for (extras) |x| try prod.append(app.arena, x);
     } else {
-        try app.err.writeAll("nix: no file finder found (install fd)\n");
+        try app_zig.toolMissing(app, "fd", "fd");
         return .failed;
     }
 

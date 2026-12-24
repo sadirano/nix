@@ -817,6 +817,14 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
         c.check(r.code == 1 and r.out.len == 0 and std.mem.eql(u8, r.err, "nix: g needs a pattern (usage: g <alias> <pat>)\n"), if (i == 0) "g requires a pattern without extra folders" else "g requires a pattern with extra folders", r);
     }
     try writeFile(c, cfg_path, saved_cfg);
+    const tool_path = try c.arena.dupe(u8, c.env.get("PATH") orelse "");
+    try c.env.put("PATH", project);
+    const no_rg = try c.run(&.{ "sw3", "--no-prompt", "--grep", "x" });
+    const no_rga = try c.run(&.{ "sw3", "--no-prompt", "--grep", "x", "--all" });
+    try c.env.put("PATH", tool_path);
+    const how = if (proc.is_windows) " - install it with `scoop install " else "\n";
+    c.check(no_rg.code == 1 and std.mem.startsWith(u8, no_rg.err, "nix: ripgrep ('rg') not found on PATH") and std.mem.indexOf(u8, no_rg.err, how) != null, "g without ripgrep says how to install it", no_rg);
+    c.check(no_rga.code == 1 and std.mem.startsWith(u8, no_rga.err, "nix: ripgrep-all ('rga') not found on PATH") and std.mem.indexOf(u8, no_rga.err, how) != null, "g --all without ripgrep-all says how to install it", no_rga);
     if (!c.windowsOnly("concurrent contexts, drive roots and CRLF editor selections")) return;
     const bytes = try Io.Dir.cwd().readFileAlloc(c.io, harness, c.arena, .unlimited);
     for ([_][]const u8{ "sw3-context.exe", "sw3-root.exe", "sw3-editor.exe" }) |name| try writeFile(c, join(c, &.{ home, "scripts", name }), bytes);
