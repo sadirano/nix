@@ -69,9 +69,21 @@ pub fn find(list: []const Installed, file: []const u8) ?Installed {
 /// basename a copied wrapper was invoked as). Null for a name nix doesn't own,
 /// or one owned by a FILE export - that file is the tool itself and never
 /// reaches nix's dispatch.
-pub fn lookupExport(arena: std.mem.Allocator, io: Io, home: []const u8, name: []const u8) !?Installed {
+///
+/// Every nix run under a non-nix name passes through here, so a manifest that
+/// cannot be read means "no export found" plus one line on `err`, never an
+/// aborted run: `--version` and the renamed wrappers must survive a broken
+/// exports.toml.
+pub fn lookupExport(arena: std.mem.Allocator, io: Io, home: []const u8, name: []const u8, err: *Io.Writer) error{OutOfMemory}!?Installed {
     const file = try std.fmt.allocPrint(arena, "{s}{s}", .{ name, if (proc.is_windows) ".exe" else "" });
-    for (try load(arena, io, home)) |m| {
+    const list = load(arena, io, home) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            err.print("nix: cannot read {s} ({s}); [bin] exports ignored\n", .{ try manifestPath(arena, home), @errorName(e) }) catch {};
+            return null;
+        },
+    };
+    for (list) |m| {
         if (m.action.len > 0 and store.eqlFoldAscii(m.file, file)) return m;
     }
     return null;
@@ -126,6 +138,36 @@ test "load: alias, fingerprint, and the optional :action" {
     // A file export carries no action; a pre-fingerprint entry carries no hash.
     try std.testing.expectEqualStrings("", find(list.items, "hoot.exe").?.action);
     try std.testing.expectEqualStrings("", find(list.items, "old.cmd").?.hash);
+}
+
+test "lookupExport: an unreadable or malformed manifest is no export, with one warning" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var buf: [512]u8 = undefined;
+
+    // A directory in the manifest's place cannot be read as a file.
+    try tmp.dir.createDir(io, "exports.toml", .default_dir);
+    var w: Io.Writer = .fixed(&buf);
+    try std.testing.expect(try lookupExport(a, io, home, "ship", &w) == null);
+    try std.testing.expect(std.mem.startsWith(u8, w.buffered(), "nix: cannot read "));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, w.buffered(), "\n"));
+
+    // Garbage that parses to nothing is no export and no abort.
+    try tmp.dir.deleteDir(io, "exports.toml");
+    try tmp.dir.writeFile(io, .{ .sub_path = "exports.toml", .data = "\x00\xff[[[ = = '\n[exports\nship.exe =\n" });
+    w = .fixed(&buf);
+    try std.testing.expect(try lookupExport(a, io, home, "ship", &w) == null);
+
+    // A readable manifest still resolves.
+    try tmp.dir.writeFile(io, .{ .sub_path = "exports.toml", .data = "[exports]\nship" ++ (if (proc.is_windows) ".exe" else "") ++ " = 'acme h :deploy'\n" });
+    w = .fixed(&buf);
+    try std.testing.expectEqualStrings("deploy", (try lookupExport(a, io, home, "ship", &w)).?.action);
+    try std.testing.expectEqual(@as(usize, 0), w.buffered().len);
 }
 
 test "globalName: only the owning alias's own exports" {

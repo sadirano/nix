@@ -166,7 +166,7 @@ fn run(app: *App, raw_args: []const [:0]const u8) !u8 {
         // Returns from here rather than joining the dispatch below: the caller's
         // words belong to the action, so they must not pass setGlobalFlags or
         // any of nix's own parsing.
-        if (try exports.lookupExport(app.arena, app.io, app.home, base)) |ex| {
+        if (try exports.lookupExport(app.arena, app.io, app.home, base, app.err)) |ex| {
             history.record(app, raw_args, .normal);
             return run_zig.cmdExport(app, base, ex.alias, ex.action, args);
         }
