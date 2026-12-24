@@ -4,6 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const App = @import("app.zig").App;
 const proc = @import("proc.zig");
+const interrupt = @import("interrupt.zig");
 const spawner = @import("spawn.zig");
 
 const FileTime = extern struct { low: u32, high: u32 };
@@ -106,7 +107,7 @@ pub fn launch(
             }
         }
         // child.kill already reaped the root (id is null) and wait would assert.
-        const term: ?std.process.Child.Term = if (child.id != null) try child.wait(app.io) else null;
+        const code: ?u8 = if (child.id != null) interrupt.statusByte(try proc.waitStatus(app.io, &child)) else null;
         // Stray descendants may hold staging open: end them and wait (bounded)
         // for the job to empty before the result read and the cleanup.
         _ = job.terminate();
@@ -114,10 +115,7 @@ pub fn launch(
         job.close();
         tail.* = readStderrTail(app, stderr_path);
         if (timed_out) return error.HookTimedOut;
-        return switch (term orelse return 255) {
-            .exited => |code| code,
-            else => 255,
-        };
+        return code orelse 255;
     } else {
         var child = try spawner.spawn(app.io, .{
             .argv = argv,
@@ -165,4 +163,33 @@ fn readStderrTail(app: *App, path: []const u8) []const u8 {
     const buffer = app.arena.alloc(u8, n) catch return "";
     const read = file.readPositionalAll(app.io, buffer, stat.size - n) catch return "";
     return buffer[0..read];
+}
+
+test "hook exit statuses whose low byte is zero never read as success" {
+    if (!proc.is_windows) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    var out_buf: [64]u8 = undefined;
+    var out: Io.Writer = .fixed(&out_buf);
+    var err_buf: [64]u8 = undefined;
+    var err: Io.Writer = .fixed(&err_buf);
+    var app: App = .{ .arena = a, .io = std.testing.io, .out = &out, .err = &err, .environ = .empty, .home = ".", .argv0 = "nix", .json = false, .no_prompt = true, .env_map = &env };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    const comspec = "C:\\Windows\\System32\\cmd.exe";
+    try env.put("SystemRoot", "C:\\Windows");
+    for ([_]struct { status: []const u8, want: u8 }{
+        .{ .status = "256", .want = 1 },
+        .{ .status = "-1073741568", .want = 1 }, // 0xC0000100
+        .{ .status = "3", .want = 3 },
+        .{ .status = "0", .want = 0 },
+    }, 0..) |c, i| {
+        const stderr_path = try std.fmt.allocPrint(a, "{s}\\err{d}.txt", .{ dir, i });
+        const line = try std.fmt.allocPrint(a, "exit {s}", .{c.status});
+        var tail: []const u8 = "";
+        try std.testing.expectEqual(c.want, try launch(&app, &.{ comspec, "/d", "/c", line }, dir, stderr_path, &env, 30, &tail));
+    }
 }

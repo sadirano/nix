@@ -1088,6 +1088,7 @@ test {
     _ = @import("rev_text.zig");
     _ = @import("encoding.zig");
     _ = @import("job.zig");
+    _ = @import("hook_proc.zig");
 }
 
 test "desugarMultiCall: a wrapper's lone --agent names its own slot" {

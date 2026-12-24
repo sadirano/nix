@@ -225,6 +225,7 @@ test "the full Windows status survives a foreground run" {
 test "statusByte maps the Ctrl+C status and never truncates to success" {
     try std.testing.expectEqual(interrupt.code, interrupt.statusByte(0xC000013A));
     try std.testing.expectEqual(@as(u8, 1), interrupt.statusByte(0x100));
+    try std.testing.expectEqual(@as(u8, 1), interrupt.statusByte(0xC0000100));
     try std.testing.expectEqual(@as(u8, 3), interrupt.statusByte(3));
     try std.testing.expectEqual(@as(u8, 0), interrupt.statusByte(0));
 }
