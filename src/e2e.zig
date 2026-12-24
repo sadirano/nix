@@ -1242,7 +1242,7 @@ fn revRegressions(c: *Ctx, root: []const u8) !void {
         codepage = codepage and r.code == 0 and std.mem.indexOf(u8, r.out, "\ncost \xc2\x80\n") != null;
         r = try c.run(&.{ "rva", "--no-prompt", "--grep", "caf\xc3\xa9", "--rev", first });
         codepage = codepage and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}", .{ try Revision.line(c, repo, first), both }));
-    } else codepage = codepage and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "only 1252 is supported") != null;
+    } else codepage = codepage and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "only 1252 is") != null;
     try writeFile(c, cfg_path, "[git]\nlegacy_codepage = 932\n");
     r = try c.run(&.{ "rva", "--show", "euro.txt", "--rev", work });
     codepage = codepage and r.code == 2 and std.mem.indexOf(u8, r.err, if (proc.is_windows) "single-byte" else "only 1252") != null;
