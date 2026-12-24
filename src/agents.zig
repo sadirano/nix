@@ -71,12 +71,13 @@ pub fn render(arena: std.mem.Allocator, cfg: config.Config) ![]const u8 {
         \\2. In your own shell, resolve (`nix <alias>`), don't `{[o]s}`; `{[x]s} <alias> <cmd>`
         \\   works. `nix --list` / `nix --which [path]` find aliases; don't invent
         \\   names. `.nix` is built in and names nix's own home.
-        \\3. Check `nix --no-prompt --actions` before writing a command. Recurring
-        \\   commands belong in `.nix/actions.toml` (`nix --agent actions`); new or
-        \\   edited project files need the user's `nix --trust <alias>` (never yours).
+        \\3. Before writing a command, check `{[x]s} <alias> :` (it prints when nobody
+        \\   is at a console) and run a saved action, not its command. Recurring
+        \\   ones go in `.nix/actions.toml` (`nix --agent actions`); new or edited
+        \\   ones need the user's `nix --trust <alias>` (never yours).
         \\4. Pickers (`{[g]s}`, `{[f]s}`, patterned `{[s]s}`/`{[y]s}`, `--actions`) block:
         \\   put `--no-prompt` BEFORE the action flag
-        \\   (`nix <alias> --no-prompt --grep <pat>`).
+        \\   (`nix <alias> --no-prompt --grep <pat>`). `--actions` takes no alias.
         \\5. Don't edit ~/.nix state unasked. Registering an existing name REPOINTS
         \\   it, so check `nix --list` first.
         \\6. Instead of a command to paste, write `~/.nix/jobs/<alias>/<name>.<ext>`
@@ -115,6 +116,10 @@ test "render uses default names" {
     // The table carries the safety tier, and the guide points at the specs.
     try std.testing.expect(std.mem.indexOf(u8, out, "| user-surface |") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "`<cmd> --agent`") != null);
+    // --actions is refused beside an alias, so the per-project listing is `x <alias> :`.
+    try std.testing.expect(std.mem.indexOf(u8, out, "check `x <alias> :`") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "`--actions` takes no alias") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "nix <alias> --no-prompt --actions") == null);
     // How-to questions go to rune when it is installed.
     try std.testing.expect(std.mem.indexOf(u8, out, "if `rune` is on PATH") != null);
 }
