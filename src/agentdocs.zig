@@ -708,7 +708,8 @@ pub const specs = [_]Spec{
         \\built executables (`hoot = "zig-out/bin/hoot.exe"`) or at one of its
         \\own actions (`ship = ":deploy"`). `nix --sync-bin` installs them into
         \\~/.nix/bin, which is on PATH, so the tool - or the action - runs from
-        \\anywhere by name. An action export installs a copy of nix that
+        \\anywhere by name. The comment directly above a [bin] entry is its
+        \\summary in `nix --commands`. An action export installs a copy of nix that
         \\recognizes the name it was invoked under; it runs in the alias dir,
         \\takes the same arguments the action would, and passes them through
         \\untouched (`ship --no-prompt` reaches the command, not nix). The same
@@ -732,7 +733,49 @@ pub const specs = [_]Spec{
             "`nix --sync-bin` - install every project's [bin] exports",
             "`ship = \":deploy\"` in [bin] - `ship` runs that action from anywhere",
         },
-        .see_also = &.{ "actions", "state" },
+        .see_also = &.{ "--commands", "actions", "state" },
+    },
+    .{
+        .topic = "--commands",
+        .args = "[text]",
+        .summary = "index of installed [bin] tools (exact name shows detail)",
+        .safety = .safe,
+        .detail =
+        \\Lists tools recorded in the ~/.nix/exports.toml manifest, one per line
+        \\(`NAME  ALIAS  SUMMARY`), read-only with no PATH scan and no picker.
+        \\Declared tools not yet installed are not listed. A tool whose installed
+        \\file is gone is marked `(missing)`, and an unreachable alias directory
+        \\does not fail the listing.
+        \\
+        \\The summary is the comment directly above the tool's [bin] entry in
+        \\whichever file declares it (project, central, or _default), with
+        \\control characters stripped; entries with no comment show
+        \\`(no summary)`. Long summaries are truncated with `...` in the table.
+        \\
+        \\With `<text>`, an exact tool name (case-insensitive, `.exe` optional)
+        \\prints its detail: name, owning alias, installed path, what it runs
+        \\(source file or `:action`), and the full summary. Any other text
+        \\filters by name, alias, or summary (case-insensitive substring).
+        \\`--json` emits a JSON array of objects (`name`, `alias`, `path`,
+        \\`summary`, `runs`, `missing`) with untruncated summaries, or `[]` when
+        \\nothing matched.
+        \\
+        \\Exit 0 when something was listed, 1 when nothing matched or the
+        \\manifest is empty, and 2 for bad usage.
+        ,
+        .agent_use =
+        \\Check `nix --commands` (or `nix --commands --json`) to discover
+        \\installed global tools and their summaries before running a tool's
+        \\`--help`. Pass an exact tool name to inspect its full summary, owning
+        \\alias, and source file or action.
+        ,
+        .examples = &.{
+            "`nix --commands` - list every installed [bin] tool",
+            "`nix --commands hoot` - full detail for one tool",
+            "`nix --commands acme` - filter by name, alias, or summary",
+            "`nix --commands --json` - machine-readable array",
+        },
+        .see_also = &.{ "--sync-bin", "--actions", "actions" },
     },
 
     // ---- concepts ----

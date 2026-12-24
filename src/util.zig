@@ -219,6 +219,23 @@ pub fn sha256Hex(arena: std.mem.Allocator, data: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "{x}", .{&digest});
 }
 
+/// appendJsonString appends `s` as a JSON string literal, quotes included.
+pub fn appendJsonString(arena: std.mem.Allocator, b: *std.ArrayList(u8), s: []const u8) !void {
+    try b.append(arena, '"');
+    for (s) |ch| switch (ch) {
+        '"' => try b.appendSlice(arena, "\\\""),
+        '\\' => try b.appendSlice(arena, "\\\\"),
+        '\n' => try b.appendSlice(arena, "\\n"),
+        '\r' => try b.appendSlice(arena, "\\r"),
+        '\t' => try b.appendSlice(arena, "\\t"),
+        else => if (ch < 0x20)
+            try b.appendSlice(arena, try std.fmt.allocPrint(arena, "\\u{x:0>4}", .{ch}))
+        else
+            try b.append(arena, ch),
+    };
+    try b.append(arena, '"');
+}
+
 // ---- tests ------------------------------------------------------------------
 
 test lowerDup {

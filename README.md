@@ -84,6 +84,7 @@ q                                          # close this shell (see below)
 o docs@acme                                # jump to a sub-alias segment (see Sub-aliases below)
 nix acme --env                             # what the project's .nix/env.toml sets, and where each value came from
 nix --list                                 # show every alias
+nix --commands                             # index of installed [bin] tools
 nix --which                                # print the alias containing the cwd (reverse of resolve)
 nix --edit                                 # open ~/.nix in your editor
 nix acme --remove                          # forget the alias
@@ -790,11 +791,14 @@ To make a tool built in one project runnable from anywhere, declare it in the pr
 
 ```toml
 [bin]
+# Desktop notifications from the command line
 hoot = "zig-out/bin/hoot.exe"
 gw   = "scripts/gw.cmd"
 ```
 
-`nix --sync-bin` materializes the exports into `~/.nix/bin` — which nix already keeps on your PATH — so `hoot` becomes a global command with **zero PATH edits**. Exes are copied (the installed copy keeps working while you rebuild the source); `.cmd`/`.bat` get a one-line forwarder so script edits take effect live, and `.ps1` gets a `.cmd` trampoline (via `pwsh`, or `powershell` when pwsh isn't installed) so it launches from any shell, not just PowerShell. Rebuilt an exe? Re-run the sync (or append `&& nix --sync-bin` to the project's `:build` action).
+The comment directly above a `[bin]` entry becomes its summary in `nix --commands`. `nix --sync-bin` materializes the exports into `~/.nix/bin` — which nix already keeps on your PATH — so `hoot` becomes a global command with **zero PATH edits**. Exes are copied (the installed copy keeps working while you rebuild the source); `.cmd`/`.bat` get a one-line forwarder so script edits take effect live, and `.ps1` gets a `.cmd` trampoline (via `pwsh`, or `powershell` when pwsh isn't installed) so it launches from any shell, not just PowerShell. Rebuilt an exe? Re-run the sync (or append `&& nix --sync-bin` to the project's `:build` action).
+
+List installed tools with `nix --commands [text] [--json]`: bare `nix --commands` prints aligned `NAME`, `ALIAS`, and `SUMMARY` columns for everything in `~/.nix/exports.toml`, an exact tool name (case-insensitive, `.exe` optional) prints its full detail (installed path, owning alias, source file or `:action`, full summary), and any other text filters by name, alias, or summary. `--json` emits a JSON array with `name`, `alias`, `path`, `summary`, `runs`, and `missing`.
 
 ### Actions as global commands
 
@@ -871,6 +875,8 @@ Other tools can point at the same file wherever they take custom instructions.
 `nix --pack install <file> | list | remove <name>` manages tool packs (see Tool packs).
 
 `nix --agent [topic]` prints the full specification and safety tier for an agent (or `<cmd> --agent`; bare `nix --agent` indexes all topics).
+
+`nix --commands [text] [--json]` lists installed `[bin]` tools recorded in `~/.nix/exports.toml` (read-only, no PATH scan). An exact tool name (case-insensitive, `.exe` optional) shows its path, owning alias, source file or `:action`, and full summary; any other text filters by name, alias, or summary. Exits 0 when something was listed, 1 when nothing matched or the manifest is empty, and 2 for bad usage.
 
 `nix --doctor` (`-D`) is a read-only health check for when the `o <name>` picker misbehaves: build and wrapper state (stale wrappers, `~/.nix/bin` missing from PATH), which finder the picker will actually use and why, the resolved search roots, the optional tools (`bat`/`rg`/`rga`/editor), your config/alias state, the per-project `[env]` layers, and `[bin]` export drift. It exits non-zero if any core check fails, so `nix --doctor && …` works in scripts.
 

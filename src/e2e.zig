@@ -4988,6 +4988,7 @@ pub fn main(init: std.process.Init) !void {
     try packRegressions(&c, home, harness);
     try p1Regressions(&c, root);
     try revRegressions(&c, root);
+    try commandsRegressions(&c, root);
     std.debug.print("\ne2e: {d} checks, {d} failure(s), {d} skipped, {d} Windows-only\n", .{ c.checks, c.fails, c.skips, c.platform_skips });
     if (c.fails > 0) {
         std.debug.print("scratch kept for inspection: {s}\n", .{root});
@@ -5010,4 +5011,264 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(1);
     }
     Io.Dir.cwd().deleteTree(io, root) catch {};
+}
+
+fn commandsRegressions(c: *Ctx, root: []const u8) !void {
+    const old_home = try c.arena.dupe(u8, c.env.get("NIX_HOME").?);
+    defer c.env.put("NIX_HOME", old_home) catch {};
+    const home = join(c, &.{ root, "commands-home" });
+    try util.mkdirAll(c.io, home);
+    try c.env.put("NIX_HOME", home);
+
+    const JsonTool = struct {
+        name: []const u8,
+        alias: []const u8,
+        path: []const u8,
+        summary: []const u8,
+        runs: []const u8,
+        missing: bool,
+    };
+
+    // Empty manifest: one line on stderr explaining how tools get there, exit 1.
+    var r = try c.run(&.{"--commands"});
+    c.check(r.code == 1 and trim(r.out).len == 0 and
+        std.mem.count(u8, r.err, "\n") == 1 and
+        std.mem.indexOf(u8, r.err, "--sync-bin") != null, "--commands on empty manifest prints one stderr line and exits 1", r);
+
+    r = try c.run(&.{ "--commands", "--json" });
+    const empty_json = std.json.parseFromSliceLeaky([]const JsonTool, c.arena, r.out, .{}) catch null;
+    c.check(r.code == 1 and empty_json != null and empty_json.?.len == 0, "--commands --json on empty manifest emits [] and exits 1", r);
+
+    // Item 8: --help, -h, and --agent work even when the manifest is empty.
+    r = try c.run(&.{ "--commands", "--help" });
+    c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "usage: nix --commands") != null and trim(r.err).len == 0, "--commands --help prints usage and exits 0", r);
+    r = try c.run(&.{ "--commands", "-h" });
+    c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "usage: nix --commands") != null and trim(r.err).len == 0, "--commands -h prints usage and exits 0", r);
+    r = try c.run(&.{ "--commands", "--agent" });
+    c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "# --commands") != null and trim(r.err).len == 0, "--commands --agent prints the spec topic and exits 0", r);
+
+    // Invalid usage exits 2.
+    r = try c.run(&.{ "--commands", "--bogus" });
+    c.check(r.code == 2 and trim(r.out).len == 0, "--commands rejects an unknown flag with exit 2", r);
+    r = try c.run(&.{ "--commands", "one", "two" });
+    c.check(r.code == 2 and trim(r.out).len == 0, "--commands rejects extra arguments with exit 2", r);
+
+    // Populate a scratch workspace with project, central, _default, missing-file,
+    // no-comment, invalid-UTF-8/bidi/control-char, drifted-decl, and unreachable-alias-dir fixtures.
+    const acme_dir = join(c, &.{ root, "commands-acme" });
+    try util.mkdirAll(c.io, acme_dir);
+    _ = try c.run(&.{ "acme", acme_dir });
+
+    const offline_dir = join(c, &.{ root, "commands-offline" });
+    try util.mkdirAll(c.io, offline_dir);
+    _ = try c.run(&.{ "offline", offline_dir });
+    Io.Dir.cwd().deleteTree(c.io, offline_dir) catch {};
+
+    const long_summary = "Send desktop notifications and archive logs across every workspace cleanly for operators.";
+    try writeFile(c, join(c, &.{ acme_dir, ".nix", "actions.toml" }),
+        \\[actions]
+        \\deploy = "echo deploy"
+        \\
+        \\[bin]
+        \\# Send desktop notifications and archive logs across every workspace cleanly for operators.
+        \\alert = "zig-out/bin/alert.exe"
+        \\# Ships the current build
+        \\ship = ":deploy"
+        \\plain = "scripts/plain.cmd"
+        \\# Uses -x flag on hyphenated tool
+        \\my-tool = "scripts/my-tool.cmd"
+        \\# Drifted action should be ignored
+        \\drifted-act = ":rollback"
+        \\# Drifted extension should be ignored
+        \\drifted-file = "scripts/drifted-file.cmd"
+        \\# First entry does not qualify for .exe
+        \\pick-qual = "scripts/pick-qual.cmd"
+        \\# Second entry qualifies for .exe
+        \\pick-qual = "zig-out/bin/pick-qual.exe"
+        \\uninstalled = "zig-out/bin/uninstalled.exe"
+        \\
+    );
+    try writeFile(c, join(c, &.{ home, "actions", "acme.toml" }), "[bin]\n# Private \x1b[31mhelper\x07\xe2\x80\xa8\xe2\x80\xae\xff from central file\npriv = \"scripts/priv.cmd\"\n");
+    // Item 3 fixture: central file for an unreachable alias must NOT be read as fallback.
+    try writeFile(c, join(c, &.{ home, "actions", "offline.toml" }), "[bin]\n# Stale central summary\nremote = \"scripts/remote.exe\"\n");
+    try writeFile(c, join(c, &.{ home, "actions", "_default.toml" }),
+        \\[actions]
+        \\gs = "git status -sb"
+        \\
+        \\[bin]
+        \\# Short git status in cwd
+        \\gs = ":gs"
+        \\
+    );
+
+    try writeFile(c, join(c, &.{ home, "exports.toml" }),
+        \\[exports]
+        \\alert.exe = 'acme aaaa1111'
+        \\ship.exe = 'acme bbbb2222 :deploy'
+        \\plain.cmd = 'acme cccc3333'
+        \\priv.cmd = 'acme dddd4444'
+        \\gs.exe = '_default eeee5555 :gs'
+        \\gone.exe = 'acme ffff6666'
+        \\remote.exe = 'offline 77778888'
+        \\my-tool.cmd = 'acme 88889999'
+        \\drifted-act.exe = 'acme 11112222 :deploy'
+        \\drifted-file.exe = 'acme 22223333'
+        \\pick-qual.exe = 'acme 33334444'
+        \\
+    );
+    for ([_][]const u8{
+        "alert.exe",
+        "ship.exe",
+        "plain.cmd",
+        "priv.cmd",
+        "gs.exe",
+        "remote.exe",
+        "my-tool.cmd",
+        "drifted-act.exe",
+        "drifted-file.exe",
+        "pick-qual.exe",
+    }) |file| {
+        try writeFile(c, join(c, &.{ home, "bin", file }), "fixture");
+    }
+
+    // Listing: aligned columns, truncation, (no summary), (missing), unreachable alias dir,
+    // invalid UTF-8/bidi/control characters sanitized, undeclared-only omitted.
+    r = try c.run(&.{"--commands"});
+    c.check(r.code == 0 and
+        std.mem.indexOf(u8, r.out, "NAME") != null and
+        std.mem.indexOf(u8, r.out, "ALIAS") != null and
+        std.mem.indexOf(u8, r.out, "SUMMARY") != null and
+        hasRow(r.out, "alert") and hasRow(r.out, "ship") and hasRow(r.out, "plain") and
+        hasRow(r.out, "priv") and hasRow(r.out, "gs") and hasRow(r.out, "gone") and
+        hasRow(r.out, "remote") and !hasRow(r.out, "uninstalled"), "--commands lists manifest tools only and survives an unreachable alias dir", r);
+    c.check(std.mem.indexOf(u8, r.out, "...") != null and
+        std.mem.indexOf(u8, r.out, "for operators.") == null, "--commands truncates a long summary with ...", r);
+    c.check(std.mem.indexOf(u8, r.out, "(no summary)") != null, "--commands marks a tool without a comment as (no summary)", r);
+    c.check(std.mem.indexOf(u8, r.out, "(missing)") != null, "--commands marks a missing installed file as (missing)", r);
+    c.check(std.mem.indexOfScalar(u8, r.out, 0x1b) == null and
+        std.mem.indexOfScalar(u8, r.out, 0x07) == null and
+        std.mem.indexOf(u8, r.out, "\xe2\x80\xa8") == null and
+        std.mem.indexOf(u8, r.out, "\xe2\x80\xae") == null and
+        std.mem.indexOf(u8, r.out, "Private [31mhelper\xef\xbf\xbd from central file") != null, "--commands replaces invalid UTF-8 and drops control and bidi chars", r);
+
+    // Item 3: unreachable alias dir does not fall back to central file.
+    r = try c.run(&.{ "--commands", "remote" });
+    c.check(r.code == 0 and
+        std.mem.indexOf(u8, r.out, "runs:     (unknown)") != null and
+        std.mem.indexOf(u8, r.out, "summary:  (no summary)") != null and
+        std.mem.indexOf(u8, r.out, "Stale central summary") == null, "--commands does not fall back to central when alias dir is unreachable", r);
+
+    // Item 4: only declarations matching the manifest entry qualify; first qualifying wins.
+    r = try c.run(&.{ "--commands", "drifted-act" });
+    c.check(r.code == 0 and
+        std.mem.indexOf(u8, r.out, "runs:     :deploy") != null and
+        std.mem.indexOf(u8, r.out, "summary:  (no summary)") != null and
+        std.mem.indexOf(u8, r.out, "Drifted action") == null, "--commands ignores an action declaration naming a different action", r);
+
+    r = try c.run(&.{ "--commands", "drifted-file" });
+    c.check(r.code == 0 and
+        std.mem.indexOf(u8, r.out, "runs:     (unknown)") != null and
+        std.mem.indexOf(u8, r.out, "summary:  (no summary)") != null and
+        std.mem.indexOf(u8, r.out, "Drifted extension") == null, "--commands ignores a file declaration whose extension does not match", r);
+
+    r = try c.run(&.{ "--commands", "pick-qual" });
+    c.check(r.code == 0 and
+        std.mem.indexOf(u8, r.out, "Second entry qualifies for .exe") != null and
+        std.mem.indexOf(u8, r.out, "pick-qual.exe") != null, "--commands takes the first declaration that qualifies", r);
+
+    // Item 5: bare `-` is query text, and `--` ends flags.
+    r = try c.run(&.{ "--commands", "-" });
+    c.check(r.code == 0 and hasRow(r.out, "my-tool") and !hasRow(r.out, "alert"), "--commands treats bare - as query text", r);
+    r = try c.run(&.{ "--commands", "--", "-x" });
+    c.check(r.code == 0 and hasRow(r.out, "my-tool") and !hasRow(r.out, "alert"), "--commands ends flags at -- so -x is query text", r);
+    r = try c.run(&.{ "--commands", "--", "--help" });
+    c.check(r.code == 1 and trim(r.out).len == 0 and std.mem.indexOf(u8, r.err, "no commands matching \"--help\"") != null, "--commands treats --help after -- as query text", r);
+
+    // Filter by name, alias, and summary (case-insensitive substring).
+    r = try c.run(&.{ "--commands", "LER" });
+    c.check(r.code == 0 and hasRow(r.out, "alert") and !hasRow(r.out, "ship"), "--commands filters by name substring", r);
+    r = try c.run(&.{ "--commands", "_DEF" });
+    c.check(r.code == 0 and hasRow(r.out, "gs") and !hasRow(r.out, "alert"), "--commands filters by alias substring", r);
+    r = try c.run(&.{ "--commands", "CENTRAL" });
+    c.check(r.code == 0 and hasRow(r.out, "priv") and !hasRow(r.out, "gs"), "--commands filters by summary substring", r);
+
+    // Exact name (case-insensitive, .exe optional) shows full detail.
+    r = try c.run(&.{ "--commands", "ALERT" });
+    c.check(r.code == 0 and
+        std.mem.indexOf(u8, r.out, "name:     alert") != null and
+        std.mem.indexOf(u8, r.out, "alias:    acme") != null and
+        std.mem.indexOf(u8, r.out, "path:") != null and
+        std.mem.indexOf(u8, r.out, "runs:") != null and
+        std.mem.indexOf(u8, r.out, long_summary) != null, "--commands exact name shows full untruncated detail", r);
+
+    r = try c.run(&.{ "--commands", "SHIP.EXE" });
+    c.check(r.code == 0 and
+        std.mem.indexOf(u8, r.out, "name:     ship") != null and
+        std.mem.indexOf(u8, r.out, "runs:     :deploy") != null and
+        std.mem.indexOf(u8, r.out, "Ships the current build") != null, "--commands exact name accepts optional .exe and shows :action", r);
+
+    r = try c.run(&.{ "--commands", "plain" });
+    c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "summary:  (no summary)") != null, "--commands detail shows (no summary) without a comment", r);
+
+    r = try c.run(&.{ "--commands", "gone" });
+    c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "(missing)") != null, "--commands detail marks a missing installed file", r);
+
+    // No match exits 1; --json emits [].
+    r = try c.run(&.{ "--commands", "zzznomatch" });
+    c.check(r.code == 1 and trim(r.out).len == 0 and std.mem.indexOf(u8, r.err, "no commands matching") != null, "--commands exits 1 when nothing matches", r);
+
+    r = try c.run(&.{ "--commands", "zzznomatch", "--json" });
+    const nomatch_json = std.json.parseFromSliceLeaky([]const JsonTool, c.arena, r.out, .{}) catch null;
+    c.check(r.code == 1 and nomatch_json != null and nomatch_json.?.len == 0, "--commands --json emits [] and exits 1 when nothing matches", r);
+
+    // --json parses cleanly even with invalid UTF-8 / bidi / control chars in input.
+    r = try c.run(&.{ "--commands", "--json" });
+    const all_json = std.json.parseFromSliceLeaky([]const JsonTool, c.arena, r.out, .{}) catch null;
+    const json_ok = if (all_json) |items| blk: {
+        if (items.len != 11) break :blk false;
+        var saw_alert = false;
+        var saw_ship = false;
+        var saw_plain = false;
+        var saw_gone = false;
+        var saw_priv = false;
+        for (items) |it| {
+            if (std.mem.eql(u8, it.name, "alert")) {
+                saw_alert = std.mem.eql(u8, it.alias, "acme") and
+                    std.mem.eql(u8, it.summary, long_summary) and !it.missing and
+                    std.mem.endsWith(u8, it.runs, "alert.exe");
+            } else if (std.mem.eql(u8, it.name, "ship")) {
+                saw_ship = std.mem.eql(u8, it.runs, ":deploy") and !it.missing;
+            } else if (std.mem.eql(u8, it.name, "plain")) {
+                saw_plain = it.summary.len == 0 and !it.missing;
+            } else if (std.mem.eql(u8, it.name, "gone")) {
+                saw_gone = it.missing;
+            } else if (std.mem.eql(u8, it.name, "priv")) {
+                saw_priv = std.mem.eql(u8, it.summary, "Private [31mhelper\xef\xbf\xbd from central file");
+            }
+        }
+        break :blk saw_alert and saw_ship and saw_plain and saw_gone and saw_priv;
+    } else false;
+    c.check(r.code == 0 and json_ok, "--commands --json parses with sanitized UTF-8 and untruncated summaries", r);
+
+    r = try c.run(&.{ "--commands", "alert", "--json" });
+    const exact_json = std.json.parseFromSliceLeaky([]const JsonTool, c.arena, r.out, .{}) catch null;
+    c.check(r.code == 0 and exact_json != null and exact_json.?.len == 1 and
+        std.mem.eql(u8, exact_json.?[0].name, "alert"), "--commands <exact> --json emits a one-element array", r);
+
+    // Item 2: an existing unreadable actions.toml warns once on stderr, keeps listing, exit 0.
+    const unreadable_home = join(c, &.{ root, "commands-unreadable-home" });
+    try util.mkdirAll(c.io, unreadable_home);
+    try c.env.put("NIX_HOME", unreadable_home);
+    const bad_dir = join(c, &.{ root, "commands-unreadable-acme" });
+    try util.mkdirAll(c.io, bad_dir);
+    _ = try c.run(&.{ "acme", bad_dir });
+    const bad_actions = join(c, &.{ bad_dir, ".nix", "actions.toml" });
+    try util.mkdirAll(c.io, bad_actions);
+    try writeFile(c, join(c, &.{ unreadable_home, "exports.toml" }), "[exports]\na.exe = 'acme 1111'\nb.exe = 'acme 2222'\n");
+    try writeFile(c, join(c, &.{ unreadable_home, "bin", "a.exe" }), "fixture");
+    try writeFile(c, join(c, &.{ unreadable_home, "bin", "b.exe" }), "fixture");
+    r = try c.run(&.{"--commands"});
+    c.check(r.code == 0 and hasRow(r.out, "a") and hasRow(r.out, "b") and
+        std.mem.count(u8, r.err, "cannot read") == 1 and
+        std.mem.indexOf(u8, r.err, "actions.toml") != null, "--commands warns once per unreadable file and keeps listing", r);
 }

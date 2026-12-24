@@ -931,9 +931,20 @@ editing PATH.
 ```toml
 # C:\code\hoot\.nix\actions.toml
 [bin]
+# Send desktop notifications from the command line
 hoot = "zig-out/bin/hoot.exe"      # exes are copied
 gw   = "scripts/gw.cmd"            # .cmd/.bat get a forwarder (edits are live)
 fmt  = "scripts/fmt.ps1"           # .ps1 gets a trampoline, works from cmd too
+```
+
+The `#` comment directly above a `[bin]` entry becomes its summary in
+`nix --commands`:
+
+```powershell
+nix --commands              # every installed [bin] tool, one line each
+nix --commands hoot         # exact name (case-insensitive, .exe optional): full detail
+nix --commands notify       # other text: filter by name, alias, or summary
+nix --commands --json       # machine-readable JSON array
 ```
 
 **Export an action** - it keeps running in *its* project dir, with its env,
@@ -1352,7 +1363,7 @@ SEGMENTS                                        ENV & SECRETS
   o shared@acme          built-in handoff dir
 
 SYSTEM
-  nix --init | --sync | --sync-bin | --doctor | --actions [pat] | --contexts
+  nix --init | --sync | --sync-bin | --commands [text] | --doctor | --actions [pat] | --contexts
   nix --trust <alias> [env|segment] [--always]  | --agent [topic] | --edit | --version
   global flags: --no-prompt  --json/-j
 

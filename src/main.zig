@@ -34,6 +34,7 @@ const run_zig = @import("run.zig");
 const nav = @import("nav.zig");
 const paste = @import("paste.zig");
 const bin_exports = @import("bin_exports.zig");
+const commands = @import("commands.zig");
 const exports = @import("exports.zig");
 const palette = @import("palette.zig");
 const secret = @import("secret.zig");
@@ -352,6 +353,13 @@ fn dispatchSystem(app: *App, flag: []const u8, rest: [][]const u8) !u8 {
         .write => jobcmd.cmdWrite(app, rest),
         .contexts => cmdContexts(app),
         .actions => palette.cmdActions(app, rest),
+        .commands => blk: {
+            if (soleFlag(rest, "--agent")) {
+                var topic_args = [_][]const u8{"--commands"};
+                break :blk cmdAgent(app, &topic_args);
+            }
+            break :blk commands.cmdCommands(app, rest);
+        },
         .sync => init_zig.cmdSync(app),
         .sync_bin => bin_exports.cmdSyncBin(app),
         .secret => secret.cmdSecret(app, rest),
@@ -898,6 +906,16 @@ fn actionFlag(action: []const u8) ?[]const u8 {
 
 const systemVerb = grammar.systemVerb;
 
+fn soleFlag(args: []const []const u8, want: []const u8) bool {
+    var seen = false;
+    for (args) |a| {
+        if (isGlobalFlag(a)) continue;
+        if (seen or !eql(a, want)) return false;
+        seen = true;
+    }
+    return seen;
+}
+
 /// cmdAgent renders a command spec for an agent. Bare `nix --agent` lists the
 /// topics; `nix --agent <topic>` renders one; a wrapper's `<cmd> --agent`
 /// arrives here already rewritten to its slot by desugarMultiCall.
@@ -1076,6 +1094,7 @@ test {
     _ = run_zig;
     _ = nav;
     _ = bin_exports;
+    _ = commands;
     _ = agentdocs;
     _ = env_zig;
     _ = grammar;

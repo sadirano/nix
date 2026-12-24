@@ -89,6 +89,12 @@ pub fn lookupExport(arena: std.mem.Allocator, io: Io, home: []const u8, name: []
     return null;
 }
 
+/// nameStem strips the installed file extension ("ship.exe" -> "ship").
+pub fn nameStem(file: []const u8) []const u8 {
+    const dot = std.mem.lastIndexOfScalar(u8, file, '.');
+    return if (dot) |i| file[0..i] else file;
+}
+
 /// globalName returns the command name an alias's action is installed as on
 /// PATH (`[bin] ship = ":deploy"` -> "ship" for :deploy), or null.
 ///
@@ -100,10 +106,7 @@ pub fn globalName(installed: []const Installed, alias: []const u8, action: []con
         if (m.action.len == 0) continue;
         if (!store.eqlFoldAscii(m.alias, alias)) continue;
         if (!store.eqlFoldAscii(m.action, action)) continue;
-        // The manifest keys by installed FILE ("ship.exe"); the command you
-        // type is that without the extension.
-        const dot = std.mem.lastIndexOfScalar(u8, m.file, '.');
-        return if (dot) |i| m.file[0..i] else m.file;
+        return nameStem(m.file);
     }
     return null;
 }

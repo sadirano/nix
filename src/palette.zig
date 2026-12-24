@@ -330,7 +330,7 @@ fn keyOf(line: []const u8) ?usize {
 /// padInto is padPrint into a buffer: a value wider than its column still gets
 /// the two-space gap, so an overrunning command cannot collide with the
 /// description beside it.
-fn padInto(arena: std.mem.Allocator, buf: *std.ArrayList(u8), s: []const u8, width: usize) !void {
+pub fn padInto(arena: std.mem.Allocator, buf: *std.ArrayList(u8), s: []const u8, width: usize) !void {
     try buf.appendSlice(arena, s);
     var i: usize = s.len;
     while (i < width) : (i += 1) try buf.append(arena, ' ');
