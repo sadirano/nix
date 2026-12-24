@@ -16,6 +16,10 @@ if [ -n "$NIX_SKIP_PREPUSH" ]; then
     exit 0
 fi
 
+# Git points a hook at this repository through GIT_DIR and its siblings, and the
+# tests run git in repositories of their own.
+unset $(git rev-parse --local-env-vars)
+
 echo "pre-push: zig build ci"
 if ! zig build ci; then
     echo ""

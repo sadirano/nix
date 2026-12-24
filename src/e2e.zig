@@ -1329,6 +1329,9 @@ pub fn main(init: std.process.Init) !void {
     const work = try std.fs.path.join(arena, &.{ root, "work" });
     try util.mkdirAll(io, work);
 
+    // Git exports these to its hooks, and they outrank the directory a command runs in.
+    for ([_][]const u8{ "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT" }) |name|
+        _ = init.environ_map.orderedRemove(name);
     try init.environ_map.put("NIX_HOME", home);
     // `--trust` refuses without a console, because it exists to record that a
     // person read something. Children here are spawned with piped handles and
