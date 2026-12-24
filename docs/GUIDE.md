@@ -4,7 +4,7 @@ From the first alias to fully wired workflows: everything nix can do, organized
 by how far you want to take it. Each level builds on the one before, but every
 level is useful on its own.
 
-The [README](../README.md) is the reference: exact semantics, edge cases and the
+The [reference](REFERENCE.md) has the details: exact semantics, edge cases and the
 reasoning behind each decision. The [Cookbook](../COOKBOOK.md) collects small
 copy-paste recipes. This guide is the path between them: *what to use, when,
 and how the pieces combine*.
@@ -101,7 +101,8 @@ Nothing to configure beyond registering a few aliases.
 
 ```powershell
 scoop bucket add sadirano https://github.com/sadirano/bucket
-scoop install nix           # also installs bat, fzf, ripgrep, fd, neovim and runs nix --init
+scoop install nix                      # also runs nix --init
+scoop install ripgrep fd fzf bat       # used by the search and file pickers
 ```
 
 Restart the shell once. `~/.nix/bin` is now on your user PATH and the short

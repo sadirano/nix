@@ -1,7 +1,7 @@
 # nix demo assets
 
-Screen recordings and stills that showcase nix's capabilities, embedded in the
-top-level `README.md` once captured.
+Screen recordings and stills that showcase nix's capabilities, embedded in
+`docs/REFERENCE.md` once captured.
 
 These are **recorded by hand** (interactive fzf pickers, the Windows clipboard,
 and Explorer don't reproduce faithfully under headless/scripted capture). The
@@ -15,7 +15,7 @@ recommended tool is [ScreenToGif](https://www.screentogif.com/) on Windows.
 - **Frame rate:** 12–15 fps is plenty for a terminal and keeps files small.
 - **Length:** keep each clip **under ~12 s** — one capability per clip.
 - **Weight:** aim for **< 2 MB** per GIF (ScreenToGif → Save → reduce frame
-  rate / remove duplicate frames / lossy-2). Large GIFs make the README crawl.
+  rate / remove duplicate frames / lossy-2). Large GIFs make the page crawl.
 
 Set up a throwaway home first so nothing touches your real aliases:
 
@@ -32,8 +32,13 @@ fzf colors). Clear the screen before each take.
 
 ## Storyboard
 
-The hero clips (`navigate.gif`, `sg-all.gif`, `paste.gif`) are captured and
-embedded in the README's Demos section. One clip is still planned:
-`segments.gif` — `o docs@acme` and `o tasks:432@acme` resolving `@`-segments.
-It embeds in the same Demos section with descriptive alt text (accessibility +
-shows if the image fails to load).
+`navigate.gif` and `paste.gif` are embedded in the reference's Demos section.
+Still planned:
+
+- `run.gif` - for the top of the README: `x api npm test` and `x api :test`
+  from an unrelated folder.
+- `segments.gif` - `o docs@acme` and `o tasks:432@acme` resolving `@`-segments,
+  for the Demos section.
+
+Give each one descriptive alt text (accessibility, and it shows if the image
+fails to load).

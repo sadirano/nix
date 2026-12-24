@@ -982,7 +982,7 @@ fn printUsage(app: *App) !void {
         \\  nix <alias> <path>          register or update an alias (asks to create a missing dir)
         \\  nix <alias> --<action>      run an action against an alias
         \\  nix --<command>             system-wide command
-        \\  nix <seg>@<alias>           resolve a sub-alias segment (see README)
+        \\  nix <seg>@<alias>           resolve a sub-alias segment (see docs/REFERENCE.md)
         \\  nix :<action>               run a machine-wide action here (`nix :` lists them)
         \\
         \\SHORTCUTS  (installed by `nix --init`; rename in config.toml [shortcuts])
