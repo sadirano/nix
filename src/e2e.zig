@@ -884,6 +884,425 @@ fn sw3Regressions(c: *Ctx, home: []const u8, harness: []const u8) !void {
     _ = try c.run(&.{ "sw3drive", "--remove" });
 }
 
+/// HEAD, the index and the files of the rev fixture, for the check that the
+/// rev commands change none of them.
+fn frozenState(c: *Ctx, repo: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    const head = try c.runCommand(&.{ "git", "-C", repo, "rev-parse", "HEAD" }, null);
+    const index = try c.runCommand(&.{ "git", "-C", repo, "ls-files", "--stage" }, null);
+    try out.print(c.arena, "{s}|{s}|{s}", .{ head.out, index.out, readFileOr(c, join(c, &.{ repo, ".git", "index" }), "<no index>") });
+    for ([_][]const u8{ "src/a.txt", "src/only-new.txt", "legacy.txt", "tail.txt", "euro.txt", "staged.txt", "untracked.txt", "sub/inner.txt" }) |file| {
+        try out.print(c.arena, "|{s}", .{readFileOr(c, join(c, &.{ repo, file }), "<missing>")});
+    }
+    return out.items;
+}
+
+/// `--grep --rev` and `--show --rev` read git revisions of an alias dir. The
+/// subject is a repository of two commits with a branch, tags and remote refs,
+/// a staged file and an untracked one.
+fn revRegressions(c: *Ctx, root: []const u8) !void {
+    const io = c.io;
+    const arena = c.arena;
+    const names = [_][]const u8{
+        "the rev fixture is a git repository with two commits, a branch, tags and remote refs",
+        "--grep --rev prints a header and path:line:text rows from a revision",
+        "--grep --rev finds nothing with exit 1 and a no match header",
+        "--grep --rev finds a Windows-1252 file by a pattern typed as UTF-8, whatever the locale",
+        "--grep --rev groups revisions with the same matches and lists the rest as no match",
+        "--grep --rev globs branch and tag names, and skips a symbolic ref",
+        "--grep --rev takes paths after -- in either slash style",
+        "--rev commands search and read an alias dir that is a subfolder of the repository",
+        "--grep --rev keeps smart case, -i and -F",
+        "--rev commands honor --no-prompt for unknown aliases",
+        "--show prints a file from each revision, one header per distinct copy",
+        "--show collapses revisions holding the same file into one header",
+        "--show lists a revision without the path last, as missing",
+        "--show exits 1 when no revision has the path",
+        "--show reads a path with spaces and accents",
+        "--show decodes a Windows-1252 file, a UTF-16 file with a BOM, and ends a file without a final newline",
+        "--show --lines prints the 1-based inclusive range, with either end open",
+        "--show --lines past the end prints what exists and says so",
+        "--show refuses a binary file",
+        "--rev usage errors exit 2 with the usage on stderr",
+        "--rev names a revision git cannot resolve, and a directory that is not a repository",
+        "[git] legacy_codepage is checked before anything is read",
+        "--rev commands leave HEAD, the index and the working tree unchanged",
+        "--help and --agent describe --grep --rev and --show",
+        "plain --grep without --rev still prints ripgrep rows",
+    };
+    const case_test = "--rev folds accented case in UTF-8 and Windows-1252";
+    const class_test = "--rev refuses a non-ASCII character class";
+    const word_test = "--rev rejects -w and points to a regex word boundary";
+    const encoding_test = "--rev keeps matches only from the encoding that matched";
+    const syntax_test = "--rev refuses unsupported PCRE syntax in non-ASCII patterns";
+    const literal_test = "--rev preserves short-flag spellings as literal paths";
+    const revision_test = "--rev resolves commit-message searches";
+    const bulk_test = "--show reads one blob across 150 revisions with Git transport disabled";
+    if (!c.has("git")) {
+        for (names ++ .{ case_test, class_test, word_test, encoding_test, syntax_test, literal_test, revision_test, bulk_test }) |name| c.skip(name, "git");
+        return;
+    }
+    const git = struct {
+        fn run(ctx: *Ctx, dir: []const u8, args: []const []const u8) !RunResult {
+            var argv: std.ArrayList([]const u8) = .empty;
+            try argv.appendSlice(ctx.arena, &.{ "git", "-C", dir });
+            try argv.appendSlice(ctx.arena, args);
+            return ctx.runCommand(argv.items, null);
+        }
+    };
+    const Revision = struct {
+        fn line(ctx: *Ctx, dir: []const u8, rev: []const u8) ![]const u8 {
+            const r = try git.run(ctx, dir, &.{ "log", "-1", "--format=%h %cs", rev });
+            return std.fmt.allocPrint(ctx.arena, "{s} {s}", .{ rev, trim(r.out) });
+        }
+    };
+    const rev = Revision.line;
+
+    const repo = join(c, &.{ root, "proj", "rev" });
+    try writeFile(c, join(c, &.{ repo, "src", "a.txt" }), "one\ntwo\nthree\n");
+    try writeFile(c, join(c, &.{ repo, "legacy.txt" }), "caf\xe9 au lait\n");
+    try writeFile(c, join(c, &.{ repo, "euro.txt" }), "cost \x80\n");
+    try writeFile(c, join(c, &.{ repo, "utf8.txt" }), "caf\xc3\xa9 noir\n");
+    try writeFile(c, join(c, &.{ repo, "notes r\xc3\xa9sum\xc3\xa9.txt" }), "needle in a spaced name\n");
+    try writeFile(c, join(c, &.{ repo, "sub", "inner.txt" }), "needle inside sub\na.c\nabc\n");
+    try writeFile(c, join(c, &.{ repo, "sub", "deep", "d.txt" }), "needle deep\n");
+    try writeFile(c, join(c, &.{ repo, "bin.dat" }), "needle\x00binary\n");
+    const binary_padding: [8192]u8 = @splat('x');
+    try writeFile(c, join(c, &.{ repo, "late-binary.dat" }), "needle\n" ++ binary_padding ++ "\x00\n");
+    try writeFile(c, join(c, &.{ repo, "utf16.txt" }), "\xFF\xFE" ++ "n\x00e\x00e\x00d\x00l\x00e\x00 \x00u\x001\x006\x00\n\x00");
+    try writeFile(c, join(c, &.{ repo, "tail.txt" }), "no final newline");
+    try writeFile(c, join(c, &.{ repo, "case-utf8.txt" }), "\xc3\x93rg\xc3\xa3o.\n\xc3\x93RG\xc3\x83O.\n\xc3\x93rg\xc3\xa3ox\n\xc3\x93rg\xc3\xa3\xc3\xa3o\n");
+    try writeFile(c, join(c, &.{ repo, "case-legacy.txt" }), "\xd3rg\xe3o.\n\xd3RG\xc3O.\n\xd3rg\xe3ox\n\xd3rg\xe3\xe3o\n");
+    try writeFile(c, join(c, &.{ repo, "-rm" }), "literal target\n");
+    try writeFile(c, join(c, &.{ repo, "-ls" }), "literal target\n");
+    const inited = try git.run(c, repo, &.{"init"});
+    _ = try git.run(c, repo, &.{ "config", "user.name", "Nix Test" });
+    _ = try git.run(c, repo, &.{ "config", "user.email", "nix@example.invalid" });
+    _ = try git.run(c, repo, &.{ "config", "core.autocrlf", "false" });
+    _ = try git.run(c, repo, &.{ "symbolic-ref", "HEAD", "refs/heads/work" });
+    _ = try git.run(c, repo, &.{ "add", "." });
+    const committed = try git.run(c, repo, &.{ "commit", "--quiet", "-m", "first" });
+    _ = try git.run(c, repo, &.{ "branch", "release/1" });
+    _ = try git.run(c, repo, &.{ "tag", "-a", "v1", "-m", "release" });
+    try writeFile(c, join(c, &.{ repo, "src", "a.txt" }), "one\nTWO\nthree\nfour\n");
+    try writeFile(c, join(c, &.{ repo, "src", "only-new.txt" }), "needle only after the split\n");
+    _ = try git.run(c, repo, &.{ "rm", "--quiet", "legacy.txt" });
+    _ = try git.run(c, repo, &.{ "add", "." });
+    const second = try git.run(c, repo, &.{ "commit", "--quiet", "-m", "second" });
+    _ = try git.run(c, repo, &.{ "tag", "release/2" });
+    _ = try git.run(c, repo, &.{ "update-ref", "refs/remotes/origin/release/1", "release/1" });
+    _ = try git.run(c, repo, &.{ "update-ref", "refs/remotes/origin/work", "work" });
+    _ = try git.run(c, repo, &.{ "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/work" });
+    try writeFile(c, join(c, &.{ repo, "staged.txt" }), "staged\n");
+    _ = try git.run(c, repo, &.{ "add", "staged.txt" });
+    try writeFile(c, join(c, &.{ repo, "untracked.txt" }), "untracked\n");
+    const registered = try c.run(&.{ "rva", repo });
+    const sub_registered = try c.run(&.{ "rvs", join(c, &.{ repo, "sub" }) });
+    c.check(inited.code == 0 and committed.code == 0 and second.code == 0 and registered.code == 0 and sub_registered.code == 0, names[0], second);
+
+    // A UTF-8 locale makes git read patterns as UTF-8: the commands must pin their own.
+    const old_locale: ?[]const u8 = if (c.env.get("LC_ALL")) |value| try arena.dupe(u8, value) else null;
+    try c.env.put("LC_ALL", "C.UTF-8");
+    defer {
+        if (old_locale) |value| c.env.put("LC_ALL", value) catch unreachable else _ = c.env.orderedRemove("LC_ALL");
+    }
+    const before = try frozenState(c, repo);
+    const first = "release/1";
+    const work = "work";
+
+    var r = try c.run(&.{ "rva", "--no-prompt", "--grep", "needle", "--rev", first });
+    const first_rows = "notes r\xc3\xa9sum\xc3\xa9.txt:1:needle in a spaced name\nsub/deep/d.txt:1:needle deep\nsub/inner.txt:1:needle inside sub\n";
+    c.check(r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}", .{ try rev(c, repo, first), first_rows })), names[1], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "zzznomatchzzz", "--rev", first });
+    c.check(r.code == 1 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== no match: {s}\n", .{try rev(c, repo, first)})), names[2], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "caf\xc3\xa9", "--rev", first });
+    const both = "legacy.txt:1:café au lait\nutf8.txt:1:café noir\n";
+    c.check(r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}", .{ try rev(c, repo, first), both })), names[3], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "au lait", "--rev", first });
+    c.check(r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nlegacy.txt:1:café au lait\n", .{try rev(c, repo, first)})), "--grep --rev finds a Windows-1252 line by a plain ASCII pattern", r);
+
+    const case_header = try rev(c, repo, first);
+    const upper_rows = "case-legacy.txt:1:\xc3\x93rg\xc3\xa3o.\ncase-legacy.txt:2:\xc3\x93RG\xc3\x83O.\n" ++
+        "case-utf8.txt:1:\xc3\x93rg\xc3\xa3o.\ncase-utf8.txt:2:\xc3\x93RG\xc3\x83O.\n";
+    var folded = true;
+    for ([_][]const []const u8{
+        &.{ "rva", "--grep", "^\xc3\xb3rg\xc3\xa3o\\.$", "--rev", first },
+        &.{ "rva", "--grep", "\xc3\xb3rg\xc3\xa3o.", "-F", "--rev", first },
+    }) |args| {
+        r = try c.run(args);
+        folded = folded and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}", .{ case_header, upper_rows }));
+    }
+    r = try c.run(&.{ "rva", "--grep", "^\xc3\xb3rg\xc3\xa3{2}o$", "--rev", first });
+    const repeated_rows = "case-legacy.txt:4:\xc3\x93rg\xc3\xa3\xc3\xa3o\ncase-utf8.txt:4:\xc3\x93rg\xc3\xa3\xc3\xa3o\n";
+    folded = folded and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}", .{ case_header, repeated_rows }));
+    c.check(folded, case_test, r);
+
+    r = try c.run(&.{ "rva", "--grep", "[a\xc3\xa3]", "--rev", first });
+    c.check(r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "use (a|b) instead") != null, class_test, r);
+
+    var refusals = true;
+    for ([_][]const u8{ "[[:](?i)a:]]caf\xc3\x89", "\\c\\[\xc3\xa9]", "needle\r" }) |pattern| {
+        r = try c.run(&.{ "rva", "--grep", pattern, "--rev", first });
+        refusals = refusals and r.code == 2 and r.out.len == 0;
+    }
+    c.check(refusals, "--grep --rev refuses syntax it cannot search faithfully", r);
+
+    _ = try git.run(c, repo, &.{ "config", "submodule.recurse", "true" });
+    _ = try git.run(c, repo, &.{ "config", "log.showSignature", "true" });
+    r = try c.run(&.{ "rva", "--grep", "[[:]:]\xc3\xa9|au lait", "--rev", first });
+    _ = try git.run(c, repo, &.{ "config", "--unset", "submodule.recurse" });
+    _ = try git.run(c, repo, &.{ "config", "--unset", "log.showSignature" });
+    c.check(r.code == 0 and std.mem.indexOf(u8, r.out, "legacy.txt:1:") != null, "--grep --rev reads a class holding [: and ignores git's signature and submodule settings", r);
+    r = try c.run(&.{ "rva", "--grep", "word", "-w", "--rev", first });
+    c.check(r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "use \\b") != null, word_test, r);
+
+    r = try c.run(&.{ "rva", "--grep", "\xc2\xa9", "-F", "--rev", first });
+    const valid_utf8 = r.code == 1 and std.mem.startsWith(u8, r.out, "== no match:");
+    r = try c.run(&.{ "rva", "--grep", "caf\xc3\xa9|\xe2\x9c\x93", "--rev", first });
+    const both_encodings = r.code == 0 and std.mem.endsWith(u8, r.out, both) and r.err.len == 0;
+    r = try c.run(&.{ "rva", "--grep", "caf\xc3\xa9|\xe2\x9c\x93", "-F", "--rev", first });
+    const literal = r.code == 1 and std.mem.startsWith(u8, r.out, "== no match:") and r.err.len == 0;
+    r = try c.run(&.{ "rva", "--grep", "caf\xc3\xa9\xe2\x9c\x93?", "--rev", first });
+    c.check(valid_utf8 and both_encodings and literal and r.code == 0 and std.mem.endsWith(u8, r.out, both), encoding_test, r);
+
+    var rejected = true;
+    for ([_][2][]const u8{
+        .{ "(?i:CAF\xc3\x89)", "(?" },
+        .{ "caf(?#\xc3\xa9)\xc3\xa9", "(?" },
+        .{ "(*UTF)caf\xc3\xa9", "(*" },
+        .{ "\\Qcaf\xc3\xa9\\E", "\\Q" },
+    }) |case| {
+        r = try c.run(&.{ "rva", "--grep", case[0], "--rev", first });
+        rejected = rejected and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, case[1]) != null;
+    }
+    r = try c.run(&.{ "rva", "--grep", "(?<word>caf\xc3\xa9)", "--rev", first });
+    c.check(rejected and r.code == 0 and std.mem.endsWith(u8, r.out, both), syntax_test, r);
+
+    r = try c.run(&.{ "rva", "--grep", "literal target", "--rev", first, "--", "-rm" });
+    const literal_grep = r.code == 0 and std.mem.endsWith(u8, r.out, "\n-rm:1:literal target\n");
+    r = try c.run(&.{ "rva", "--show", "--rev", first, "--", "-ls" });
+    c.check(literal_grep and r.code == 0 and std.mem.endsWith(u8, r.out, "\nliteral target\n"), literal_test, r);
+
+    r = try c.run(&.{ "rva", "--show", "src/a.txt", "--rev", ":/second", "--lines", "2:2" });
+    c.check(r.code == 0 and std.mem.startsWith(u8, r.out, "== :/second ") and std.mem.endsWith(u8, r.out, "\nTWO\n"), revision_test, r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "only after", "--rev", first, "--rev", work, "--rev", "origin/work" });
+    c.check(r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}, {s}\nsrc/only-new.txt:1:needle only after the split\n== no match: {s}\n", .{
+        try rev(c, repo, work), try rev(c, repo, "origin/work"), try rev(c, repo, first),
+    })), names[4], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "inside sub", "--rev", "origin/*" });
+    var globbed = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nsub/inner.txt:1:needle inside sub\n", .{try rev(c, repo, "origin/work")}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "inside sub", "--rev", "origin/release/*" });
+    globbed = globbed and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nsub/inner.txt:1:needle inside sub\n", .{try rev(c, repo, "origin/release/1")}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "needle", "--rev", "release/*" });
+    const second_rows = "notes r\xc3\xa9sum\xc3\xa9.txt:1:needle in a spaced name\nsrc/only-new.txt:1:needle only after the split\nsub/deep/d.txt:1:needle deep\nsub/inner.txt:1:needle inside sub\n";
+    globbed = globbed and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}== {s}\n{s}", .{
+        try rev(c, repo, first),       first_rows,
+        try rev(c, repo, "release/2"), second_rows,
+    }));
+    c.check(globbed, names[5], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "needle", "--rev", work, "--", "sub" });
+    var paths = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nsub/deep/d.txt:1:needle deep\nsub/inner.txt:1:needle inside sub\n", .{try rev(c, repo, work)}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "needle", "--rev", work, "--", "sub\\deep" });
+    paths = paths and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nsub/deep/d.txt:1:needle deep\n", .{try rev(c, repo, work)}));
+    c.check(paths, names[6], r);
+
+    _ = try git.run(c, repo, &.{ "config", "grep.fullName", "true" });
+    r = try c.run(&.{ "rvs", "--no-prompt", "--grep", "needle", "--rev", work });
+    var sub = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\ndeep/d.txt:1:needle deep\ninner.txt:1:needle inside sub\n", .{try rev(c, repo, work)}));
+    r = try c.run(&.{ "rvs", "--no-prompt", "--show", "inner.txt", "--rev", first });
+    sub = sub and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nneedle inside sub\na.c\nabc\n", .{try rev(c, repo, first)}));
+    c.check(sub, names[7], r);
+
+    const Case = struct { args: []const []const u8, rev: []const u8, rows: []const u8, code: u8 = 0 };
+    var flags = true;
+    for ([_]Case{
+        .{ .args = &.{ "rva", "--no-prompt", "--grep", "NEEDLE", "--rev", first }, .rev = first, .rows = "", .code = 1 },
+        .{ .args = &.{ "rva", "--no-prompt", "--grep", "two", "--rev", work }, .rev = work, .rows = "src/a.txt:2:TWO\n" },
+        .{ .args = &.{ "rva", "--no-prompt", "--grep", "NEEDLE", "-i", "--rev", first }, .rev = first, .rows = first_rows },
+        .{ .args = &.{ "rva", "--no-prompt", "--grep", "a.c", "--rev", first }, .rev = first, .rows = "sub/inner.txt:2:a.c\nsub/inner.txt:3:abc\n" },
+        .{ .args = &.{ "rva", "--no-prompt", "--grep", "a.c", "-F", "--rev", first }, .rev = first, .rows = "sub/inner.txt:2:a.c\n" },
+    }) |case| {
+        r = try c.run(case.args);
+        flags = flags and r.code == case.code and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}{s}\n{s}", .{ if (case.code == 1) "no match: " else "", try rev(c, repo, case.rev), case.rows }));
+    }
+    c.check(flags, names[8], r);
+
+    r = try c.run(&.{ "rva", "--grep", "needle", "--rev", first });
+    var quiet = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}", .{ try rev(c, repo, first), first_rows }));
+    r = try c.run(&.{ "no-such-alias-rev", "--no-prompt", "--grep", "needle", "--rev", "HEAD" });
+    quiet = quiet and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "unknown alias") != null;
+    r = try c.run(&.{ "no-such-alias-rev", "--no-prompt", "--show", "a.txt", "--rev", "HEAD" });
+    quiet = quiet and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "unknown alias") != null;
+    c.check(quiet, names[9], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", work, "--rev", first });
+    c.check(r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\none\nTWO\nthree\nfour\n== {s}\none\ntwo\nthree\n", .{ try rev(c, repo, work), try rev(c, repo, first) })), names[10], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", first, "--rev", "v1", "--rev", "HEAD~1" });
+    c.check(r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}, {s}, {s}\none\ntwo\nthree\n", .{ try rev(c, repo, first), try rev(c, repo, "v1"), try rev(c, repo, "HEAD~1") })), names[11], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "legacy.txt", "--rev", work, "--rev", first });
+    var missing = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\ncafé au lait\n== missing: {s}\n", .{ try rev(c, repo, first), try rev(c, repo, work) }));
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "sub", "--rev", work });
+    missing = missing and r.code == 1 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== missing: {s}\n", .{try rev(c, repo, work)}));
+    c.check(missing, names[12], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "nope.txt", "--rev", work, "--rev", first });
+    c.check(r.code == 1 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== missing: {s}, {s}\n", .{ try rev(c, repo, work), try rev(c, repo, first) })), names[13], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "notes résumé.txt", "--rev", first });
+    var spaced = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nneedle in a spaced name\n", .{try rev(c, repo, first)}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src\\a.txt", "--rev", first });
+    spaced = spaced and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\none\ntwo\nthree\n", .{try rev(c, repo, first)}));
+    c.check(spaced, names[14], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "legacy.txt", "--rev", first });
+    var decoded = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\ncaf\xc3\xa9 au lait\n", .{try rev(c, repo, first)}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "utf16.txt", "--rev", first });
+    decoded = decoded and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nneedle u16\n", .{try rev(c, repo, first)}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "tail.txt", "--rev", first });
+    decoded = decoded and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nno final newline\n", .{try rev(c, repo, first)}));
+    c.check(decoded, names[15], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", work, "--lines", "2:3" });
+    var lines = r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nTWO\nthree\n", .{try rev(c, repo, work)}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", work, "--lines", ":1" });
+    lines = lines and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\none\n", .{try rev(c, repo, work)}));
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", work, "--lines", "4:" });
+    lines = lines and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nfour\n", .{try rev(c, repo, work)}));
+    c.check(lines, names[16], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", work, "--lines", "9:" });
+    var past = r.code == 1 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n", .{try rev(c, repo, work)})) and
+        std.mem.indexOf(u8, r.err, "nix: src/a.txt at work has 4 lines; --lines 9: is past the end\n") != null;
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", work, "--lines", "3:99" });
+    past = past and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nthree\nfour\n", .{try rev(c, repo, work)})) and
+        std.mem.indexOf(u8, r.err, "--lines 3:99 is past the end\n") != null;
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", work, "--rev", first, "--lines", "4:" });
+    past = past and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\nfour\n== {s}\n", .{ try rev(c, repo, work), try rev(c, repo, first) })) and
+        std.mem.indexOf(u8, r.err, "nix: src/a.txt at release/1 has 3 lines; --lines 4: is past the end\n") != null;
+    c.check(past, names[17], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "bin.dat", "--rev", work });
+    c.check(r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "nix: bin.dat is binary at work; --show prints text only\n") != null and
+        std.mem.indexOf(u8, r.err, "usage: nix <alias> --show <path> --rev <rev>") != null, names[18], r);
+
+    var usage = true;
+    for ([_][]const []const u8{
+        &.{ "rva", "--show", "src/a.txt" },
+        &.{ "rva", "--show" },
+        &.{ "rva", "--grep", "needle", "--rev" },
+        &.{ "rva", "--grep", "needle", "--rev", "-x" },
+        &.{ "rva", "--grep", "needle", "--rev", work, "-A2" },
+        &.{ "rva", "--grep", "needle", "--rev", work, "--all" },
+        &.{ "rva", "--grep", "needle", "--rev", work, "--json" },
+        &.{ "rva", "--show", "src/a.txt", "--rev", work, "-j" },
+        &.{ "rva", "--grep", "--rev", work },
+        &.{ "rva", "--grep", "needle", "--rev", work, "src" },
+        &.{ "rva", "--show", "src/a.txt", "--rev", work, "--lines", "0:3" },
+        &.{ "rva", "--show", "src/a.txt", "--rev", work, "--lines", "5:2" },
+        &.{ "rva", "--show", "src/a.txt", "--rev", work, "--lines", "3" },
+        &.{ "rva", "--show", "..", "--rev", work },
+        &.{ "rva", "--show", "src/a.txt", "--rev", work, "-i" },
+        &.{ "rva", "--lines", "1:2" },
+    }) |args| {
+        r = try c.run(args);
+        usage = usage and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "usage: nix <alias> ") != null;
+    }
+    c.check(usage, names[19], r);
+
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "needle", "--rev", "nope" });
+    var unresolved = r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "nix: --rev \"nope\" does not name a commit here\n") != null;
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "src/a.txt", "--rev", "v1^{tree}" });
+    unresolved = unresolved and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "does not name a commit") != null;
+    r = try c.run(&.{ "rva", "--no-prompt", "--grep", "needle", "--rev", "nope/*" });
+    unresolved = unresolved and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "nix: --rev \"nope/*\" matches no branch, remote branch or tag\n") != null;
+    const plain = join(c, &.{ root, "proj", "plain-rev" });
+    try util.mkdirAll(io, plain);
+    _ = try c.run(&.{ "rvp", plain });
+    r = try c.run(&.{ "rvp", "--no-prompt", "--grep", "needle", "--rev", "HEAD" });
+    unresolved = unresolved and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "nix: cannot read a git repository at ") != null;
+    c.check(unresolved, names[20], r);
+
+    const cfg_path = join(c, &.{ c.env.get("NIX_HOME") orelse "", "config.toml" });
+    const had_config = proc.pathExists(io, cfg_path);
+    const old_config = if (had_config) readFileOr(c, cfg_path, "") else "";
+    try writeFile(c, cfg_path, "[git]\nlegacy_codepage = \"cp1252\"\n");
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "euro.txt", "--rev", work });
+    var codepage = r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "nix: [git] legacy_codepage must be a number, not \"cp1252\"\n") != null;
+    try writeFile(c, cfg_path, "[git]\nlegacy_codepage = 28591\n");
+    r = try c.run(&.{ "rva", "--no-prompt", "--show", "euro.txt", "--rev", work });
+    if (proc.is_windows) {
+        codepage = codepage and r.code == 0 and std.mem.indexOf(u8, r.out, "\ncost \xc2\x80\n") != null;
+        r = try c.run(&.{ "rva", "--no-prompt", "--grep", "caf\xc3\xa9", "--rev", first });
+        codepage = codepage and r.code == 0 and std.mem.eql(u8, r.out, try std.fmt.allocPrint(arena, "== {s}\n{s}", .{ try Revision.line(c, repo, first), both }));
+    } else codepage = codepage and r.code == 2 and r.out.len == 0 and std.mem.indexOf(u8, r.err, "only 1252 is supported") != null;
+    try writeFile(c, cfg_path, "[git]\nlegacy_codepage = 932\n");
+    r = try c.run(&.{ "rva", "--show", "euro.txt", "--rev", work });
+    codepage = codepage and r.code == 2 and std.mem.indexOf(u8, r.err, if (proc.is_windows) "single-byte" else "only 1252") != null;
+    c.check(codepage, names[21], r);
+    if (had_config) try writeFile(c, cfg_path, old_config) else Io.Dir.cwd().deleteFile(io, cfg_path) catch {};
+
+    var r2 = try c.run(&.{ "--agent", "--show" });
+    var docs = r2.code == 0 and std.mem.indexOf(u8, r2.out, "--rev <rev>") != null and std.mem.indexOf(u8, r2.out, "legacy_codepage") != null;
+    r2 = try c.run(&.{ "--agent", "g" });
+    docs = docs and r2.code == 0 and std.mem.indexOf(u8, r2.out, "--rev <rev>") != null;
+    r2 = try c.run(&.{"--help"});
+    docs = docs and r2.code == 0 and std.mem.indexOf(u8, r2.out, "--show") != null and std.mem.indexOf(u8, r2.out, "--lines A:B") != null and std.mem.indexOf(u8, r2.out, "--rev <rev>") != null;
+    for ([_][]const []const u8{
+        &.{ "--agent", "--grep" },
+        &.{ "rva", "--grep", "needle", "--rev", "missing-ref", "--help" },
+        &.{ "rva", "--show", "src/a.txt", "--rev", "missing-ref", "--agent" },
+    }) |args| {
+        r2 = try c.run(args);
+        docs = docs and r2.code == 0 and std.mem.indexOf(u8, r2.out, "--rev <rev>") != null;
+    }
+    c.check(docs, names[23], r2);
+
+    if (c.has("rg")) {
+        r2 = try c.run(&.{ "rva", "--no-prompt", "--grep", "needle" });
+        const has_worktree_match = hasLine(r2.out, "sub/inner.txt:1:needle inside sub") or
+            (proc.is_windows and hasLine(r2.out, "sub\\inner.txt:1:needle inside sub"));
+        c.check(r2.code == 0 and has_worktree_match and
+            std.mem.indexOf(u8, r2.out, "== ") == null and std.mem.indexOf(u8, r2.out, "legacy.txt") == null, names[24], r2);
+    } else c.skip(names[24], "rg");
+
+    const after = try frozenState(c, repo);
+    c.check(std.mem.eql(u8, before, after), names[22], .{ .code = 0, .out = after, .err = before });
+
+    const body: [20 * 1024]u8 = @splat('x');
+    var import_data: std.ArrayList(u8) = .empty;
+    for (0..150) |i| {
+        try import_data.print(arena, "commit refs/heads/bulk-fixture\nmark :{d}\ncommitter Nix Test <nix@example.invalid> 0 +0000\ndata 1\nx\n", .{i + 1});
+        if (i == 0) {
+            try import_data.print(arena, "M 100644 inline large.txt\ndata {d}\n", .{body.len});
+            try import_data.appendSlice(arena, &body);
+            try import_data.append(arena, '\n');
+        }
+        try import_data.print(arena, "\nreset refs/heads/bulk/rev-{d}\nfrom :{d}\n\n", .{ i, i + 1 });
+    }
+    const imported = try c.runCommand(&.{ "git", "-C", repo, "fast-import", "--quiet" }, import_data.items);
+    if (imported.code == 0) {
+        const old_trace = if (c.env.get("GIT_TRACE2")) |value| try arena.dupe(u8, value) else null;
+        const trace = join(c, &.{ root, "rev-blob-trace.log" });
+        try c.env.put("GIT_TRACE2", trace);
+        r = try c.run(&.{ "rva", "--show", "large.txt", "--rev", "bulk/*" });
+        if (old_trace) |value| try c.env.put("GIT_TRACE2", value) else _ = c.env.orderedRemove("GIT_TRACE2");
+        const header_end = std.mem.indexOfScalar(u8, r.out, '\n') orelse 0;
+        const calls = readFileOr(c, trace, "");
+        c.check(r.code == 0 and std.mem.count(u8, r.out[0..header_end], "bulk/rev-") == 150 and
+            r.out.len == header_end + 1 + body.len + 1 and std.mem.endsWith(u8, r.out, body ++ "\n") and
+            std.mem.count(u8, calls, "--literal-pathspecs cat-file blob ") == 1 and
+            std.mem.count(u8, calls, " -c protocol.allow=never ") == std.mem.count(u8, calls, " --literal-pathspecs "), bulk_test, r);
+    } else c.check(false, bulk_test, imported);
+}
+
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
@@ -4568,6 +4987,7 @@ pub fn main(init: std.process.Init) !void {
     try doctorUnreadableInputRegressions(&c, root);
     try packRegressions(&c, home, harness);
     try p1Regressions(&c, root);
+    try revRegressions(&c, root);
     std.debug.print("\ne2e: {d} checks, {d} failure(s), {d} skipped, {d} Windows-only\n", .{ c.checks, c.fails, c.skips, c.platform_skips });
     if (c.fails > 0) {
         std.debug.print("scratch kept for inspection: {s}\n", .{root});

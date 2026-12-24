@@ -101,6 +101,18 @@ Clipboard fine print: `y <alias> <pat>` copies the picked files as a real file d
 
 `g` streams every ripgrep match into fzf as its own content-filterable row, with a live `bat` preview; Tab marks several, Enter opens the selection(s) in your editor at the matched line. `g <alias> <pat> --all` (or `-a`) searches with [ripgrep-all](https://github.com/phiresky/ripgrep-all) (`rga`) instead, so matches reach **inside PDFs, office documents, archives, ebooks, and more** — the preview shows the extracted text, and a document hit opens in its default app (its "line" is really a page, not an editor position). Set `[grep] all = true` in `config.toml` to make `rga` the default for every `g`.
 
+Use `--rev` to search or read committed files through an alias:
+
+```powershell
+nix acme --grep TODO --rev 'release/*' -F -- src
+nix acme --show src/main.zig --rev HEAD --rev release/1 --lines 1:20
+```
+
+Both commands read Git objects without a checkout or results picker. Repeat `--rev`
+to compare commits, branches, or tags. Revisions with identical results share
+a header. [Search and read Git revisions](docs/GUIDE.md#search-and-read-git-revisions)
+covers ref globs, encodings, and exit codes.
+
 `f` shares the same fzf-with-preview picker, choosing its file lister by what's available — Everything's `es` on Windows, else `fd`, else `find`. Enter opens directories and default-app file types (PDF, images, archives, …) with the OS handler, everything else in your editor.
 
 **A native picker, no fzf needed.** Every picker nix opens (`f`, `g`, `s`/`y` with a pattern, the unknown-alias picker, `nix --actions`, segment menus) can use [glean](https://github.com/sadirano/glean) instead: an fzf-style picker compiled into nix, with fzf's query syntax, ranking and look, so no external process is started. Turn it on in `config.toml`:

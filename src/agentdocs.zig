@@ -344,7 +344,7 @@ pub const specs = [_]Spec{
         .summary = "ripgrep search under the alias dir (fzf UI)",
         .safety = .blocks,
         .safe_form = "nix <alias> --no-prompt --grep <pat>",
-        .needs_tools = &.{ "rg", "fzf" },
+        .needs_tools = &.{ "rg", "fzf", "git" },
         .detail =
         \\Streams ripgrep into fzf over `file:line:text` rows with a bat preview,
         \\and opens the picks in the editor at the matched line. `--all` searches
@@ -352,6 +352,31 @@ pub const specs = [_]Spec{
         \\Configured [search] folders are included even when hidden or ignored.
         \\
         \\Search flags pass through to ripgrep: `nix acme --grep TODO -t zig`.
+        \\
+        \\`nix <alias> --grep <pattern> --rev <rev> [--rev <rev>...] [-i] [-F]
+        \\[-- <path>...]` searches git revisions instead of the disk. It
+        \\runs `git grep` with PCRE (or literal matching with -F), smart case like
+        \\the ripgrep search, over the alias dir as each revision holds it. It
+        \\takes no other search flag, opens no search picker, and never fetches or
+        \\touches the index or working tree.
+        \\
+        \\A <rev> holding `*`, `?` or `[` is a glob over the short names of
+        \\local branches, remote branches and tags (`*` stays inside one path
+        \\segment). Anything else is one revision for git to resolve to a
+        \\commit. Paths are relative to the alias dir.
+        \\
+        \\Output is one `== <rev> <short hash> <commit date>` header per group,
+        \\then its `path:line:text` rows. Revisions whose matches are the same
+        \\share a header; those with none are listed last under `== no match:`.
+        \\
+        \\Search keeps matching UTF-8 lines. A non-ASCII pattern also searches
+        \\the single-byte `[git] legacy_codepage` (default 1252) and keeps matching
+        \\lines that are invalid UTF-8. Binary files are skipped.
+        \\Use (a|b) for non-ASCII character classes and \b for word boundaries.
+        \\Non-ASCII regexes refuse inline options, comments, directives and \Q.
+        \\
+        \\Exit 0 is a match in some revision, 1 none in any, 2 bad usage, a
+        \\revision git cannot resolve, or no git repository.
         ,
         .agent_use =
         \\The plain form blocks on fzf. The safe form runs the same ripgrep with
@@ -360,14 +385,69 @@ pub const specs = [_]Spec{
         \\
         \\Search flags pass through to ripgrep; configured [search] folders are
         \\listed with hidden and ignore rules disabled inside those folders.
+        \\
+        \\`--rev <rev>` searches git revisions rather than the disk and opens
+        \\no results picker. Use it to learn where a line went, or what a
+        \\release branch still holds; `nix --agent --show` prints a whole file
+        \\from a revision.
         ,
         .suggest = "Leave follow-ups findable: `${cmd:g} <alias> \"TODO(auth)\"`.",
         .examples = &.{
             "`${cmd:g} acme TODO` - search and pick interactively",
             "`nix acme --no-prompt --grep TODO` - print matches, open nothing",
             "`nix acme --no-prompt --grep TODO -t zig` - ripgrep flags pass through",
+            "`${cmd:g} acme TODO --rev release/1` - search one git revision",
+            "`nix acme --grep TODO --rev 'release/*' -F` - every branch named release/*",
         },
-        .see_also = &.{"f"},
+        .see_also = &.{ "f", "--show" },
+    },
+    .{
+        .topic = "--show",
+        .args = "<path> --rev <rev> [--rev <rev>...] [--lines A:B]",
+        .summary = "print a file as it is in git revisions",
+        .safety = .safe,
+        .needs_tools = &.{"git"},
+        .detail =
+        \\`nix <alias> --show <path> --rev <rev>` prints a file from each
+        \\revision of the alias dir's repository. It reads the object database
+        \\only: nothing is fetched, checked out, or touched in the index or
+        \\working tree. `<path>` is relative to the alias dir, in either slash
+        \\style, and `--rev` is required.
+        \\
+        \\A <rev> holding `*`, `?` or `[` is a glob over the short names of
+        \\local branches, remote branches and tags (`*` stays inside one path
+        \\segment). Anything else is one revision for git to resolve to a
+        \\commit.
+        \\
+        \\`--lines A:B` prints only those lines, 1-based and inclusive, with
+        \\either end open (`A:`, `:B`) and no line number in front of them. Past
+        \\the end of the file, what exists prints and stderr says so.
+        \\
+        \\Output is UTF-8: one `== <rev> <short hash> <commit date>` header per
+        \\group, then the text. Revisions holding the same file share a header
+        \\(the same selected lines, with --lines); those without the file are
+        \\listed last under `== missing:`. Text that is not UTF-8 is read with
+        \\`[git] legacy_codepage` (default 1252), and a UTF-16 file with a BOM
+        \\is decoded. Binary files and blobs over 2147483647 bytes are refused.
+        \\
+        \\Exit 0 printed something, 1 found no revision with the path (or no
+        \\line of the range), 2 is bad usage, a revision git cannot resolve, no
+        \\git repository, or only binary files.
+        ,
+        .agent_use =
+        \\The way to read a file as a branch, a tag or an older commit has it,
+        \\with no checkout. Name several revisions to compare them in one call:
+        \\copies that differ get a header each, and equal ones are collapsed.
+        \\
+        \\To search revisions for a pattern, use `nix <alias> --grep <pat>
+        \\--rev <rev>`.
+        ,
+        .examples = &.{
+            "`nix acme --show src/main.zig --rev HEAD` - the file as committed",
+            "`nix acme --show config.toml --rev release/1 --rev main` - both copies, one header when they are equal",
+            "`nix acme --show README.md --rev v1 --lines 1:20` - the top of the file at a tag",
+        },
+        .see_also = &.{"g"},
     },
     .{
         .slot = "f",

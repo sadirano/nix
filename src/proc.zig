@@ -141,16 +141,20 @@ fn runAttached(io: Io, argv: []const []const u8, cwd: []const u8, env: ?*const s
         try waitForeground(io, child.id.?, child.thread_handle, escape.?)
     else
         false;
-    // std truncates the Windows status to a byte, so read the full one first.
-    var raw: u32 = 1;
-    const status = is_windows and WaitForSingleObject(child.id.?, 0xFFFFFFFF) == 0 and GetExitCodeProcess(child.id.?, &raw) != 0;
-    const term = try child.wait(io);
+    const status = try waitStatus(io, &child);
     if (forced) return interrupt.code;
     // A child that exits 0 on Ctrl+C must still stop a chain.
     if (escape != null and interrupt.fired()) return interrupt.code;
-    return if (status) interrupt.statusByte(raw) else exitCode(term);
+    return interrupt.statusByte(status);
 }
 
+pub fn waitStatus(io: Io, child: *std.process.Child) !u32 {
+    // std truncates the Windows status to a byte.
+    var raw: u32 = undefined;
+    const available = is_windows and WaitForSingleObject(child.id.?, 0xFFFFFFFF) == 0 and GetExitCodeProcess(child.id.?, &raw) != 0;
+    const fallback = exitCode(try child.wait(io));
+    return if (available) raw else fallback;
+}
 /// runDetached starts argv in cwd without waiting (fire-and-forget). Used for
 /// explorer.exe and `--run --outside`. create_no_window suppresses the console
 /// flash when launched from a GUI context.

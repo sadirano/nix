@@ -61,6 +61,8 @@ pub fn render(arena: std.mem.Allocator, cfg: config.Config) ![]const u8 {
         \\`shared@<alias>` is the project's handoff drop: resolve "the shared" with
         \\`nix shared@<alias>`, never by searching the disk, and keep it out of git.
         \\
+        \\`nix <alias> --show <path> --rev <rev>`: a file from git; --grep takes --rev.
+        \\
         \\**Full spec per command: `<cmd> --agent`, or `nix --agent <topic>`** (bare
         \\`nix --agent` lists topics: actions, env, packs, segments, state, ...).
         \\

@@ -120,6 +120,9 @@ pub const Config = struct {
     /// [hold] seconds: how long a held window waits before closing itself. Any
     /// key ends it early. 0 waits for a key with no timeout.
     hold_seconds: u32 = 5,
+    git_legacy_codepage: u32 = 1252,
+    // Report malformed values only when a revision command uses this setting.
+    git_legacy_codepage_bad: ?[]const u8 = null,
 };
 
 /// builtinShortcuts is the default slot→name map (identity).
@@ -369,6 +372,16 @@ fn parseConfig(arena: std.mem.Allocator, data: []const u8) !Config {
             }
             continue;
         }
+        if (std.mem.eql(u8, section, "git")) {
+            if (std.mem.eql(u8, key, "legacy_codepage")) {
+                const raw = std.mem.trim(u8, toml.unquoteLoose(val_start), " \t");
+                if (std.fmt.parseInt(u32, raw, 10)) |n| {
+                    cfg.git_legacy_codepage = n;
+                    cfg.git_legacy_codepage_bad = null;
+                } else |_| cfg.git_legacy_codepage_bad = raw;
+            }
+            continue;
+        }
         if (!std.mem.eql(u8, section, "picker")) continue;
         if (std.mem.eql(u8, key, "engine")) {
             cfg.picker_engine = if (std.ascii.eqlIgnoreCase(toml.unquoteLoose(val_start), "native")) .native else .fzf;
@@ -475,6 +488,20 @@ test "config values ignore a trailing comment outside quotes" {
     try std.testing.expectEqualStrings("say \\\"#1\\\" now", escaped.notify_on_finish);
     const multi = try parseConfig(arena.allocator(), "[search]\ninclude = [\".nix/shared\", # mine\n  \"docs/private\"\n]\n");
     try std.testing.expectEqual(@as(usize, 2), multi.search.include.len);
+}
+
+test "[git] legacy_codepage is a number, 1252 when unset, named when it is not one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(@as(u32, 1252), (try parseConfig(a, "[grep]\nall = true\n")).git_legacy_codepage);
+    try std.testing.expectEqual(@as(u32, 28591), (try parseConfig(a, "[git]\nlegacy_codepage = 28591 # Latin-1\n")).git_legacy_codepage);
+    try std.testing.expectEqual(@as(u32, 936), (try parseConfig(a, "[git]\nlegacy_codepage = \"936\"\n")).git_legacy_codepage);
+    for ([_][]const u8{ "", "cp1252", "12.52", "-1", "4294967296" }) |bad| {
+        const cfg = try parseConfig(a, try std.fmt.allocPrint(a, "[git]\nlegacy_codepage = '{s}'\n", .{bad}));
+        try std.testing.expectEqual(@as(u32, 1252), cfg.git_legacy_codepage);
+        try std.testing.expectEqualStrings(bad, cfg.git_legacy_codepage_bad.?);
+    }
 }
 
 test "notify template survives quotes, '=' and spaces in the value" {

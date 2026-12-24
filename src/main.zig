@@ -28,6 +28,7 @@ const packs = @import("packs.zig");
 const resolve = @import("resolve.zig");
 const open_zig = @import("open.zig");
 const grep = @import("grep.zig");
+const rev = @import("rev.zig");
 const find = @import("find.zig");
 const run_zig = @import("run.zig");
 const nav = @import("nav.zig");
@@ -424,6 +425,20 @@ fn dispatchAlias(app: *App, alias: []const u8, rest: [][]const u8) !u8 {
         try app.err.print("nix: unexpected positional \"{s}\" before {s}\n", .{ a, grammar.flagFor(act) });
         return 1;
     };
+    if (act == .show or (act == .grep and rev.asked(action_args))) {
+        for (action_args) |arg| {
+            if (eql(arg, "--")) break;
+            if (eql(arg, "--agent")) {
+                var topic = [_][]const u8{grammar.flagFor(act)};
+                return cmdAgent(app, &topic);
+            }
+            if (eql(arg, "--help") or eql(arg, "-h")) {
+                const usage = if (act == .show) rev.show_usage else rev.grep_usage;
+                try app.out.print("{s}\n", .{usage});
+                return 0;
+            }
+        }
+    }
     // Exhaustive over grammar.ActionVerb: a new action cannot reach here
     // unhandled, so there is no "unknown action" arm left to write.
     return switch (act) {
@@ -435,6 +450,7 @@ fn dispatchAlias(app: *App, alias: []const u8, rest: [][]const u8) !u8 {
         .run => cmdRun(app, alias, action_args),
         .yank => cmdYank(app, alias, action_args),
         .grep => cmdGrep(app, alias, action_args),
+        .show => rev.show(app, alias, action_args),
         .find => cmdFind(app, alias, action_args),
         .paste => cmdPaste(app, alias, action_args),
         .env => blk: {
@@ -726,8 +742,12 @@ const startsWithDash = app_zig.startsWithDash;
 /// the [:0]u8 args to plain []const u8 the dispatcher uses.
 fn preprocessArgs(arena: std.mem.Allocator, args: []const [:0]const u8) ![][]const u8 {
     var out = try arena.alloc([]const u8, args.len);
+    var literal = false;
     for (args, 0..) |a, i| {
-        if (eql(a, "-ls")) {
+        if (eql(a, "--")) literal = rev.asked(out[0..i]);
+        if (literal) {
+            out[i] = a;
+        } else if (eql(a, "-ls")) {
             out[i] = "--list";
         } else if (eql(a, "-rm")) {
             out[i] = "--remove";
@@ -898,7 +918,7 @@ fn cmdAgent(app: *App, rest: [][]const u8) !u8 {
         try app.out.flush();
         return 0;
     };
-    const spec = agentdocs.find(name) orelse {
+    const spec = agentdocs.find(if (eql(name, "--grep")) "g" else name) orelse {
         if (packs.lookup(app, name) catch return 1) |pack| return packs.agent(app, pack);
         try app.err.print("nix: no agent spec for \"{s}\" (run `nix --agent` to list topics)\n", .{name});
         return 1;
@@ -1064,6 +1084,9 @@ test {
     _ = @import("search_config.zig");
     _ = @import("search_query.zig");
     _ = @import("search_merge.zig");
+    _ = @import("rev.zig");
+    _ = @import("rev_text.zig");
+    _ = @import("encoding.zig");
     _ = @import("job.zig");
 }
 

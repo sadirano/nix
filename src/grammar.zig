@@ -55,6 +55,7 @@ pub const ActionVerb = enum {
     paste,
     run,
     grep,
+    show,
     find,
     env,
     remove,
@@ -135,7 +136,8 @@ pub const actions = [_]Action{
     .{ .flags = &.{ "--yank", "-y" }, .verb = .yank, .args = "[pat]", .help = "copy the path; with a pattern, pick files -> copy the files", .spec = "y" },
     .{ .flags = &.{ "--paste", "-p" }, .verb = .paste, .args = "[name]", .help = "save the clipboard into the dir", .spec = "p" },
     .{ .flags = &.{ "--run", "-r" }, .verb = .run, .args = "<cmd>", .help = "run a command at the dir (`:name` runs a saved action)", .spec = "x" },
-    .{ .flags = &.{ "--grep", "-g" }, .verb = .grep, .args = "<pat>", .help = "ripgrep search (add --all/-a to search via rga)", .spec = "g" },
+    .{ .flags = &.{ "--grep", "-g" }, .verb = .grep, .args = "<pat> [--rev <rev>...]", .help = "ripgrep search (add --all/-a to search via rga; --rev <rev> searches git revisions)", .spec = "g" },
+    .{ .flags = &.{"--show"}, .verb = .show, .args = "<path> --rev <rev>", .help = "print a file as it is in git revisions (--lines A:B selects lines)", .spec = "--show" },
     .{ .flags = &.{ "--find", "-f" }, .verb = .find, .args = "[pat]", .help = "fuzzy-find files", .spec = "f" },
     .{ .flags = &.{"--env"}, .verb = .env, .help = "print the project's environment (.nix/env.toml), with provenance", .spec = "env" },
     .{ .flags = &.{ "--remove", "--rm" }, .verb = .remove, .help = "forget the alias", .spec = "" },
@@ -176,6 +178,7 @@ pub const scoped = [_]Scoped{
     .{ .flag = "--outside", .form = "x <alias> --outside <cmd>", .implies = .run },
     .{ .flag = "-o", .form = "x <alias> -o <cmd>", .implies = .run },
     .{ .flag = "--all", .form = "g <alias> <pat> --all", .implies = .grep },
+    .{ .flag = "--lines", .form = "nix <alias> --show <path> --rev <rev> --lines A:B", .implies = .show },
 };
 
 /// impliedAction resolves a sub-command flag typed where no action was named.
@@ -348,6 +351,9 @@ test "impliedAction resolves a scoped flag to its owner, and nothing else" {
     try std.testing.expectEqual(ActionVerb.run, impliedAction("--outside").?);
     try std.testing.expectEqual(@as(?ActionVerb, .run), impliedAction("-o"));
     try std.testing.expectEqual(ActionVerb.grep, impliedAction("--all").?);
+    try std.testing.expectEqual(ActionVerb.show, impliedAction("--lines").?);
+    // --rev belongs to two actions, so it names neither on its own.
+    try std.testing.expect(impliedAction("--rev") == null);
     try std.testing.expect(impliedAction("--wtach") == null);
     // An action flag is not "implied" - it names its verb outright, and the
     // caller finds it first.

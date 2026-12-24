@@ -216,6 +216,48 @@ Make document search the default with `[grep] all = true` in
 **Daily habit:** `g vault "standup"` to find last week's notes;
 `g contracts "termination" -a` to search a folder of PDFs by content.
 
+#### Search and read Git revisions
+
+```powershell
+nix acme --grep 'TODO|FIXME' --rev HEAD --rev 'origin/release/*' -- src
+nix acme --show src/main.zig --rev v1 --rev HEAD --lines 10:25
+```
+
+Repeat `--rev` to include more revisions. Git resolves revision names such as
+`HEAD~2` to commits. A revision containing `*`, `?`, or `[` matches the short
+names of local branches, remote branches, and tags. Quote globs so the shell
+passes them through. `*` stays within one path segment. Paths are relative to
+the alias directory and accept either slash style.
+
+Both commands read committed objects without fetching, checking out, changing
+the index or working tree, or opening a results picker. Each group starts with a
+header listing the revision names, short hashes, and commit dates. Identical
+matches or file contents share a header. Revisions with no match or missing
+files are listed last.
+
+Revision search prints `path:line:text` rows. It uses PCRE with smart case.
+Use `-i` to ignore case, `-F` for literal text, and the PCRE `\b` for word boundaries.
+Put path filters after `--`. Use alternatives such as `(a|b)` for non-ASCII
+characters in regex character classes. Non-ASCII regexes refuse inline options,
+comments, directives, and `\Q`.
+
+`--show` requires `--rev`. Its optional `--lines A:B` range is 1-based and
+inclusive. Use `A:` or `:B` to leave an end open. A range extending past the
+file prints the available lines and reports the file's line count on stderr.
+With a range, identical selected lines share a header.
+
+Output is UTF-8. Both commands use `[git] legacy_codepage` in `config.toml`
+to decode text that is not UTF-8. It defaults to 1252, the only legacy code
+page supported outside Windows. On Windows, the setting accepts single-byte
+code pages. Revision search keeps matching UTF-8 lines. A non-ASCII pattern also
+searches the legacy code page and keeps matching lines that are invalid UTF-8.
+Revision search skips binary files. `--show` also decodes UTF-16 with a BOM and
+reports binary files on stderr.
+
+Exit status is 0 for a match or successful read, 1 for no match, missing
+paths, or an empty selection, and 2 for usage or Git errors or an attempt to
+read only binary files. Revision blobs larger than 2147483647 bytes are refused.
+
 ### 1.6 The clipboard: `y` and `p`
 
 `y` copies *out of* a place; `p` pastes *into* it.

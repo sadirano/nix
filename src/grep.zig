@@ -11,6 +11,7 @@ const config = @import("config.zig");
 const resolve = @import("resolve.zig");
 const open_zig = @import("open.zig");
 const search_merge = @import("search_merge.zig");
+const rev = @import("rev.zig");
 
 const App = app_zig.App;
 const resolveAliasPath = resolve.resolveAliasPath;
@@ -48,6 +49,7 @@ fn relaxNonASCII(arena: std.mem.Allocator, query: []const u8) !?[]const u8 {
 }
 
 pub fn cmdGrep(app: *App, alias: []const u8, args: [][]const u8) !u8 {
+    if (rev.asked(args)) return rev.grep(app, alias, args);
     const target = (try resolveAliasPath(app, alias)) orelse return 1;
     return grepIn(app, alias, target, args);
 }
