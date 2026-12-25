@@ -16,8 +16,6 @@ New to nix? Start with the [README](../README.md), then **[the Guide](GUIDE.md)*
 
 **Clipboard → file from any prompt.** `p <alias> [name]` drops the clipboard into the alias directory — a screenshot saves as `.png`, text as `.md`, Explorer-copied files/folders copy in recursively — and copies the saved path back out.
 
-![p paste (clipboard to file)](../assets/paste.gif)
-
 ## Install
 
 ### Windows (Scoop)

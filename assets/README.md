@@ -9,8 +9,10 @@ recommended tool is [ScreenToGif](https://www.screentogif.com/) on Windows.
 
 ## Conventions
 
+- **Content:** only made-up files and names on screen, never a real document,
+  screenshot or dashboard.
 - **Format:** GIF for motion, PNG for stills.
-- **Names:** kebab-case, matching the storyboard below (e.g. `sg-all.gif`).
+- **Names:** kebab-case, matching the storyboard below (e.g. `navigate.gif`).
 - **Size:** record a terminal at ~**100×28** cells, export at **≤ 900 px** wide.
 - **Frame rate:** 12–15 fps is plenty for a terminal and keeps files small.
 - **Length:** keep each clip **under ~12 s** — one capability per clip.
@@ -32,11 +34,13 @@ fzf colors). Clear the screen before each take.
 
 ## Storyboard
 
-`navigate.gif` and `paste.gif` are embedded in the reference's Demos section.
+`navigate.gif` is embedded in the reference's Demos section.
 Still planned:
 
 - `run.gif` - for the top of the README: `x api npm test` and `x api :test`
   from an unrelated folder.
+- `search-all.gif` - `g docs <pat> --all` finding text inside a PDF.
+- `paste.gif` - `p acme shot` saving a screenshot.
 - `segments.gif` - `o docs@acme` and `o tasks:432@acme` resolving `@`-segments,
   for the Demos section.
 
